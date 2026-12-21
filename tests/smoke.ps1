@@ -11,7 +11,8 @@ public static class Win {
   [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint b, out int c, uint d);
   [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);
   public static int Saver() { int v; SystemParametersInfo(0x10, 0, out v, 0); return v; }
-  public static bool SetSaver(uint on) { return SystemParametersInfo(0x11, on, IntPtr.Zero, 0); }
+  // Windows only reports a screensaver as active when it also has a waiting time.
+  public static void EnableSaver() { SystemParametersInfo(0x0F, 600, IntPtr.Zero, 3); SystemParametersInfo(0x11, 1, IntPtr.Zero, 3); }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, IntPtr t);
   public static IntPtr Find(string c) { return FindWindow(c, IntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -29,8 +30,8 @@ $before = [Win]::Power() -band 3
 if ($env:GITHUB_ACTIONS) {
   # The build machine has no screensaver, so give it one that Wakeisle has to pause.
   Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'SCRNSAVE.EXE' "$env:SystemRoot\System32\scrnsave.scr"
-  Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'ScreenSaveActive' '1'
-  [void][Win]::SetSaver(1)
+  [Win]::EnableSaver()
+  if ([Win]::Saver() -ne 1) { throw 'The screensaver of the build machine could not be turned on' }
 }
 $saver = [Win]::Saver() -eq 1
 Write-Host "Windows screensaver before: $saver"
