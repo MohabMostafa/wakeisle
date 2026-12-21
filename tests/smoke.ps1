@@ -26,12 +26,19 @@ function Check($name, [scriptblock]$test) {
 function Send($command) { Start-Process $Exe -ArgumentList $command -Wait }
 
 $before = [Win]::Power() -band 3
-$policy = -not [Win]::SetSaver(1)
+if ($env:GITHUB_ACTIONS) {
+  # The build machine has no screensaver, so give it one that Wakeisle has to pause.
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'SCRNSAVE.EXE' "$env:SystemRoot\System32\scrnsave.scr"
+  Set-ItemProperty 'HKCU:\Control Panel\Desktop' 'ScreenSaveActive' '1'
+  [void][Win]::SetSaver(1)
+}
+$saver = [Win]::Saver() -eq 1
+Write-Host "Windows screensaver before: $saver"
 $p = Start-Process $Exe -ArgumentList '--debug' -PassThru
 Check 'the island appears' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
 Send '--start'
 Check 'the screen is kept on' { ([Win]::Power() -band 3) -eq 3 }
-if (-not $policy) { Check 'the Windows screensaver is paused' { [Win]::Saver() -eq 0 } }
+if ($saver -and $env:GITHUB_ACTIONS) { Check 'the Windows screensaver is paused' { [Win]::Saver() -eq 0 } }
 Send '--screensaver'
 Check 'the screensaver opens' { [Win]::Find('WakeisleSaver') -ne [IntPtr]::Zero }
 Start-Sleep 2
@@ -39,14 +46,14 @@ Start-Sleep 2
 Check 'a key closes the screensaver' { [Win]::Find('WakeisleSaver') -eq [IntPtr]::Zero }
 Send '--stop'
 Check 'the screen may sleep again' { ([Win]::Power() -band 3) -eq $before }
-Check 'the Windows screensaver is back' { $policy -or [Win]::Saver() -eq 1 }
+Check 'the Windows screensaver is back' { ([Win]::Saver() -eq 1) -eq $saver }
 
 Send '--start'
 Check 'the screen is kept on again' { ([Win]::Power() -band 3) -eq 3 }
 Stop-Process -Id $p.Id -Force
 Check 'a crash does not keep the screen on' { ([Win]::Power() -band 3) -eq $before }
 $p = Start-Process $Exe -ArgumentList '--debug' -PassThru
-Check 'the next start repairs the Windows screensaver' { $policy -or [Win]::Saver() -eq 1 }
+Check 'the next start repairs the Windows screensaver' { ([Win]::Saver() -eq 1) -eq $saver }
 Check 'the island is back' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
 Send '--quit'
 Check 'quitting ends the program' { $p.HasExited }
