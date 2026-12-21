@@ -1,0 +1,1517 @@
+//! The island: its states, layout, input and motion.
+//! Nothing here is specific to Windows. The platform layer feeds in time and input, draws the
+//! result, and carries out the requests in "fx".
+
+use std::collections::HashMap;
+
+use crate::canvas::{Align, Canvas, Color, Font, BLACK, CAP};
+use crate::config::{Config, SaverKind};
+use crate::rng::Rng;
+use crate::savers::{Now, Place, Saver, Tick, DRIFT_COLORS, MATRIX_COLORS};
+use crate::spring::Spring;
+
+const AMBER: Color = Color::hex(0xffb454);
+const INK: Color = Color::hex(0xf5f5f7);
+const DIM: Color = Color::hex(0xa1a1a8);
+const SLEEPY: Color = Color::hex(0x98989f);
+const WELL: Color = Color::hex(0x1b1b1e);
+const WELL2: Color = Color::hex(0x2a2a2e);
+const LIT: Color = Color::hex(0x3a3a3f);
+const ON_AMBER: Color = Color::hex(0x1a1000);
+const EDGE: Color = Color::hex(0x333338);
+
+const PANEL: f32 = 384.0;
+const PAD: f32 = 20.0;
+const INNER: f32 = PANEL - 2.0 * PAD;
+const RIGHT: f32 = PANEL - PAD;
+const ROW: f32 = 44.0;
+const TOP: f32 = 10.0;
+const NEVER: f64 = f64::INFINITY;
+
+const BODY: Font = Font::ui(13.0, 400);
+const BOLD: Font = Font::ui(13.0, 600);
+const SMALL: Font = Font::ui(12.0, 400);
+const PILL: Font = Font::ui(14.0, 600);
+const MINI: Font = Font::ui(12.5, 600);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum View {
+    Main,
+    Options,
+    Settings,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mode {
+    RestOff,
+    RestOn,
+    HoverOff,
+    HoverOn,
+    Moment,
+    Panel,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Flag {
+    Clock,
+    Seconds,
+    Date,
+    Dim,
+    Hide,
+    Boot,
+    Verbose,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Pick {
+    Hours,
+    MatrixColor,
+    Glyphs,
+    Weight,
+    DriftColor,
+    Palette,
+    Idle,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Slide {
+    MatrixSpeed,
+    Density,
+    DriftBright,
+    AuroraSpeed,
+    AuroraBright,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Act {
+    Start,
+    Stop,
+    Open,
+    Settings,
+    Options,
+    Back,
+    Duration(i32),
+    Less,
+    More,
+    Saver(SaverKind),
+    SaverNow,
+    Message,
+    Flip(Flag),
+    Choose(Pick, usize),
+    Slide(Slide),
+    Logs,
+    Quit,
+}
+
+/// Requests for the platform layer.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Fx {
+    Awake,
+    Asleep(&'static str),
+    Screensaver,
+    Save,
+    EditMessage,
+    Boot(bool),
+    Verbose(bool),
+    Logs,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Widget {
+    pub rect: [f32; 4],
+    pub act: Act,
+}
+
+#[derive(Clone, Copy)]
+struct Fade {
+    a: f32,
+    wait: f32,
+}
+
+struct Press {
+    act: Option<Act>,
+    rect: [f32; 4],
+    from: f32,
+    home: f32,
+    dragging: bool,
+}
+
+const IDLE_CHOICES: [i32; 5] = [1, 5, 10, 30, 0];
+const DURATIONS: [i32; 5] = [0, 30, 60, 120, -1];
+
+pub struct Island {
+    pub cfg: Config,
+    pub boot: bool,
+    pub calm: bool,
+    pub on: bool,
+    pub open: bool,
+    pub view: View,
+    pub hover: bool,
+    /// Hidden because a screensaver or a full-screen app is showing.
+    pub away: bool,
+    pub editing: bool,
+    /// A work policy runs its own screensaver or lock, which the panel should mention.
+    pub managed: bool,
+    /// Seconds on a steady clock. Set before every call.
+    pub t: f64,
+    pub now: Now,
+    pub fx: Vec<Fx>,
+    /// Targets must be worked out again, or only the picture is out of date.
+    pub dirty: bool,
+    pub redraw: bool,
+    /// Where the message field is, while the options page shows one.
+    pub field: Option<[f32; 4]>,
+    /// Whether the keyboard is being used, which shows the focus ring.
+    pub keys: bool,
+
+    pub w: Spring,
+    pub h: Spring,
+    pub cx: Spring,
+    pub y: Spring,
+    pub a: Spring,
+    pub glow: Spring,
+    ex: Spring,
+    ey: Spring,
+    es: Spring,
+    lid: Spring,
+    px: Spring,
+    py: Spring,
+
+    room: (f32, f32),
+    started: f64,
+    end: Option<f64>,
+    moment: Option<(&'static str, f64)>,
+    dim: bool,
+    tuck: bool,
+    fades: [Fade; 6],
+    views: [f32; 3],
+    ease: HashMap<u32, (f32, f32)>,
+    widgets: Vec<Widget>,
+    cursor: Option<(f32, f32)>,
+    org: (f32, f32),
+    press: Option<Press>,
+    focus: Option<usize>,
+    want_focus: Option<Act>,
+    scroll: f32,
+    scroll_max: f32,
+    leave_at: f64,
+    dim_at: f64,
+    tuck_at: f64,
+    blink_at: f64,
+    open_eye_at: f64,
+    nudge_at: f64,
+    nudge: (f32, f32),
+    said: String,
+    thumbs: [Saver; 3],
+    preview: Option<Saver>,
+    pictured: f64,
+    rng: Rng,
+}
+
+pub fn hms(sec: f64) -> String {
+    let s = sec.max(0.0).round() as u64;
+    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+pub fn span(min: i64) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+fn inside(r: &[f32; 4], p: (f32, f32)) -> bool {
+    p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]
+}
+
+impl Island {
+    pub fn new(cfg: Config, boot: bool, calm: bool, seed: u64) -> Self {
+        let mut rng = Rng::new(seed);
+        let thumbs = SaverKind::ALL.map(|k| Saver::new(k, Place::Thumb, rng.next() as u64));
+        Island {
+            cfg,
+            boot,
+            calm,
+            on: false,
+            open: false,
+            view: View::Main,
+            hover: false,
+            away: false,
+            editing: false,
+            managed: false,
+            t: 0.0,
+            now: Now::default(),
+            fx: vec![],
+            dirty: true,
+            redraw: true,
+            field: None,
+            keys: false,
+            w: Spring::new(58.0, 270.0, 23.0),
+            h: Spring::new(30.0, 270.0, 23.0),
+            cx: Spring::new(0.0, 320.0, 30.0),
+            y: Spring::new(-14.0, 210.0, 22.0),
+            a: Spring::new(0.0, 90.0, 19.0),
+            glow: Spring::new(0.0, 70.0, 12.0),
+            ex: Spring::new(29.0, 300.0, 25.0),
+            ey: Spring::new(15.0, 300.0, 25.0),
+            es: Spring::new(0.8, 300.0, 22.0),
+            lid: Spring::new(0.0, 420.0, 27.0),
+            px: Spring::new(0.0, 200.0, 24.0),
+            py: Spring::new(0.0, 200.0, 24.0),
+            room: (1280.0, 672.0),
+            started: 0.0,
+            end: None,
+            moment: None,
+            dim: false,
+            tuck: false,
+            fades: [Fade { a: 0.0, wait: 0.09 }; 6],
+            views: [0.0; 3],
+            ease: HashMap::new(),
+            widgets: vec![],
+            cursor: None,
+            org: (0.0, 0.0),
+            press: None,
+            focus: None,
+            want_focus: None,
+            scroll: 0.0,
+            scroll_max: 0.0,
+            leave_at: NEVER,
+            dim_at: NEVER,
+            tuck_at: NEVER,
+            blink_at: 6.0,
+            open_eye_at: NEVER,
+            nudge_at: 60.0,
+            nudge: (0.0, 0.0),
+            said: String::new(),
+            thumbs,
+            preview: None,
+            pictured: 0.0,
+            rng,
+        }
+    }
+
+    /// Tells the island how much space its monitor has.
+    pub fn set_room(&mut self, w: f32, h: f32) {
+        self.room = (w.max(400.0), h.max(200.0));
+        self.cx.snap(self.cfg.across * self.room.0);
+        self.dirty = true;
+    }
+
+    /// Continues a drag on another monitor.
+    pub fn move_room(&mut self, w: f32, h: f32, cx: f32) {
+        self.room = (w.max(400.0), h.max(200.0));
+        self.cx.snap(cx);
+        if let Some(p) = &mut self.press {
+            p.home = cx;
+            p.from = cx;
+        }
+        self.dirty = true;
+    }
+
+    fn mode(&self) -> Mode {
+        match (self.open, self.moment.is_some(), self.hover, self.on) {
+            (true, ..) => Mode::Panel,
+            (_, true, ..) => Mode::Moment,
+            (_, _, true, true) => Mode::HoverOn,
+            (_, _, true, false) => Mode::HoverOff,
+            (_, _, _, true) => Mode::RestOn,
+            _ => Mode::RestOff,
+        }
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.press.as_ref().is_some_and(|p| p.dragging)
+    }
+
+    /// Seconds left, or seconds so far when there is no end.
+    fn seconds(&self) -> f64 {
+        match self.end {
+            Some(e) => e - self.t,
+            None => self.t - self.started,
+        }
+    }
+    fn mini(&self) -> String {
+        let s = self.seconds();
+        match self.end {
+            Some(_) => span(((s / 60.0).ceil() as i64).max(1)),
+            None if s < 60.0 => "On".into(),
+            None => span((s / 60.0) as i64),
+        }
+    }
+
+    // ----- actions -----
+
+    pub fn start(&mut self) {
+        if self.on {
+            return;
+        }
+        self.on = true;
+        self.retime();
+        self.wake();
+        if !self.open {
+            self.say("Wide awake");
+        }
+        if !self.calm {
+            self.glow.v = 14.0;
+            self.lid.v = 6.0;
+            if self.open {
+                self.es.v = 5.0;
+            }
+        }
+        self.blink_at = self.t + 6.0;
+        self.fx.push(Fx::Awake);
+        self.dirty = true;
+    }
+
+    pub fn stop(&mut self, why: &'static str) {
+        if !self.on {
+            return;
+        }
+        self.on = false;
+        self.end = None;
+        if !self.open {
+            self.wake();
+            self.say(if why == "timer" { "Time’s up" } else { "Sleep is back on" });
+        }
+        self.fx.push(Fx::Asleep(why));
+        self.dirty = true;
+    }
+
+    fn retime(&mut self) {
+        self.started = self.t;
+        let m = self.cfg.minutes();
+        self.end = (m > 0).then_some(self.t + m as f64 * 60.0);
+    }
+
+    fn say(&mut self, s: &'static str) {
+        self.moment = Some((s, self.t + 1.35));
+    }
+
+    pub fn open_panel(&mut self, keyboard: bool) {
+        self.open = true;
+        self.keys = keyboard;
+        self.moment = None;
+        self.show(View::Main);
+        self.want_focus = keyboard.then_some(if self.on { Act::Stop } else { Act::Start });
+        self.wake();
+    }
+
+    pub fn close_panel(&mut self) {
+        if self.open {
+            self.open = false;
+            self.hover = false;
+            self.editing = false;
+            self.keys = false;
+            self.focus = None;
+            self.preview = None;
+            self.rest();
+            self.dirty = true;
+        }
+    }
+
+    fn show(&mut self, v: View) {
+        self.view = v;
+        self.scroll = 0.0;
+        self.focus = None;
+        self.editing = false;
+        self.preview = (v == View::Options).then(|| Saver::new(self.cfg.saver, Place::Preview, self.rng.next() as u64));
+        self.dirty = true;
+    }
+
+    /// Un-dims, and cancels any plan to dim or hide.
+    pub fn wake(&mut self) {
+        self.dim = false;
+        self.tuck = false;
+        self.dim_at = NEVER;
+        self.tuck_at = NEVER;
+        self.dirty = true;
+    }
+
+    /// Plans to dim (and maybe hide) if nothing happens.
+    pub fn rest(&mut self) {
+        self.wake();
+        self.dim_at = self.t + 4.0;
+        self.tuck_at = self.t + 3.0;
+    }
+
+    pub fn set_away(&mut self, away: bool) {
+        if self.away != away {
+            self.away = away;
+            self.close_panel();
+            self.hover = false;
+            self.press = None;
+            self.moment = None;
+            self.rest();
+        }
+    }
+
+    pub fn act(&mut self, a: Act) {
+        let mut save = true;
+        match a {
+            Act::Start => self.start(),
+            Act::Stop => self.stop("button"),
+            Act::Open => self.open_panel(self.keys),
+            Act::Settings => self.show(View::Settings),
+            Act::Options => self.show(View::Options),
+            Act::Back => self.show(View::Main),
+            Act::Duration(d) => {
+                self.cfg.duration = d;
+                self.retime();
+            }
+            Act::Less | Act::More => {
+                self.cfg.custom = (self.cfg.custom + if a == Act::Less { -15 } else { 15 }).clamp(15, 720);
+                self.retime();
+            }
+            Act::Saver(k) => self.cfg.saver = k,
+            Act::SaverNow => self.fx.push(Fx::Screensaver),
+            Act::Message => {
+                self.editing = true;
+                self.fx.push(Fx::EditMessage);
+            }
+            Act::Flip(f) => {
+                let v = !self.flag(f);
+                match f {
+                    Flag::Clock => self.cfg.words_mut().clock = v,
+                    Flag::Seconds => self.cfg.words_mut().seconds = v,
+                    Flag::Date => self.cfg.words_mut().date = v,
+                    Flag::Dim => self.cfg.dim = v,
+                    Flag::Hide => self.cfg.hide = v,
+                    Flag::Verbose => {
+                        self.cfg.verbose = v;
+                        self.fx.push(Fx::Verbose(v));
+                    }
+                    Flag::Boot => {
+                        self.boot = v;
+                        self.fx.push(Fx::Boot(v));
+                    }
+                }
+            }
+            Act::Choose(p, i) => match p {
+                Pick::Hours => self.cfg.words_mut().h24 = i == 0,
+                Pick::MatrixColor => self.cfg.matrix_color = i,
+                Pick::Glyphs => self.cfg.glyphs = i,
+                Pick::Weight => self.cfg.weight = i,
+                Pick::DriftColor => self.cfg.drift_color = i,
+                Pick::Palette => self.cfg.palette = i,
+                Pick::Idle => self.cfg.idle = IDLE_CHOICES[i],
+            },
+            Act::Logs => self.fx.push(Fx::Logs),
+            Act::Quit => self.fx.push(Fx::Quit),
+            Act::Slide(_) => save = false,
+        }
+        if save
+            && !matches!(
+                a,
+                Act::Start | Act::Stop | Act::Open | Act::Settings | Act::Options | Act::Back | Act::SaverNow | Act::Message | Act::Logs | Act::Quit | Act::Flip(Flag::Boot)
+            )
+        {
+            self.fx.push(Fx::Save);
+        }
+        self.dirty = true;
+    }
+
+    fn flag(&self, f: Flag) -> bool {
+        match f {
+            Flag::Clock => self.cfg.words().clock,
+            Flag::Seconds => self.cfg.words().seconds,
+            Flag::Date => self.cfg.words().date,
+            Flag::Dim => self.cfg.dim,
+            Flag::Hide => self.cfg.hide,
+            Flag::Boot => self.boot,
+            Flag::Verbose => self.cfg.verbose,
+        }
+    }
+
+    fn slider(&mut self, s: Slide) -> &mut f32 {
+        match s {
+            Slide::MatrixSpeed => &mut self.cfg.matrix_speed,
+            Slide::Density => &mut self.cfg.density,
+            Slide::DriftBright => &mut self.cfg.drift_bright,
+            Slide::AuroraSpeed => &mut self.cfg.aurora_speed,
+            Slide::AuroraBright => &mut self.cfg.aurora_bright,
+        }
+    }
+
+    // ----- input -----
+
+    /// p is inside the island, sx is across the monitor.
+    pub fn pointer_move(&mut self, p: (f32, f32), sx: f32) {
+        self.cursor = Some(p);
+        self.leave_at = NEVER;
+        self.redraw = true;
+        if self.keys {
+            self.keys = false;
+            self.focus = None;
+        }
+        if !self.hover {
+            self.hover = true;
+            self.wake();
+        }
+        let (mut slid, mut drag) = (None, None);
+        if let Some(pr) = &mut self.press {
+            if let Some(Act::Slide(s)) = pr.act {
+                slid = Some((s, pr.rect));
+            } else if !self.open {
+                if !pr.dragging && (sx - pr.from).abs() > 5.0 {
+                    pr.dragging = true;
+                }
+                if pr.dragging {
+                    drag = Some(pr.home + sx - pr.from);
+                }
+            }
+        }
+        if let Some((s, r)) = slid {
+            *self.slider(s) = 0.05 + 0.95 * ((p.0 - r[0]) / r[2]).clamp(0.0, 1.0);
+        }
+        if let Some(mut c) = drag {
+            if (c - self.room.0 / 2.0).abs() < 28.0 {
+                c = self.room.0 / 2.0;
+            }
+            self.nudge = (0.0, 0.0);
+            self.cfg.across = (c / self.room.0).clamp(0.0, 1.0);
+            self.dirty = true;
+        }
+        if self.on && !self.calm {
+            let (dx, dy) = (p.0 - self.ex.to, p.1 - self.ey.to);
+            let d = dx.hypot(dy).max(1.0);
+            let q = (d / 90.0).min(1.0);
+            self.px.to = dx / d * 3.0 * q;
+            self.py.to = dy / d * 1.7 * q;
+        }
+    }
+
+    pub fn pointer_leave(&mut self) {
+        self.cursor = None;
+        self.redraw = true;
+        if self.press.is_none() {
+            self.leave_at = self.t + 0.22;
+        }
+    }
+
+    pub fn pointer_down(&mut self, p: (f32, f32), sx: f32) {
+        self.pointer_move(p, sx);
+        let hit = self.widgets.iter().find(|w| inside(&w.rect, p)).copied();
+        self.press = Some(Press { act: hit.map(|w| w.act), rect: hit.map_or([0.0; 4], |w| w.rect), from: sx, home: self.cx.to, dragging: false });
+        if let Some(Widget { act: Act::Slide(_), .. }) = hit {
+            self.pointer_move(p, sx);
+        }
+    }
+
+    pub fn pointer_up(&mut self, p: (f32, f32)) {
+        let Some(pr) = self.press.take() else { return };
+        self.redraw = true;
+        if pr.dragging {
+            self.fx.push(Fx::Save);
+        } else if let Some(Act::Slide(_)) = pr.act {
+            self.fx.push(Fx::Save);
+        } else if let Some(a) = pr.act {
+            if self.widgets.iter().any(|w| w.act == a && inside(&w.rect, p)) {
+                self.act(a);
+            }
+        }
+    }
+
+    pub fn pointer_cancel(&mut self) {
+        self.press = None;
+    }
+
+    pub fn wheel(&mut self, notches: f32) {
+        let s = (self.scroll - notches * 60.0).clamp(0.0, self.scroll_max);
+        if s != self.scroll {
+            self.scroll = s;
+            self.editing = false;
+            self.redraw = true;
+        }
+    }
+
+    /// Returns true when the key was used.
+    pub fn key(&mut self, k: Key) -> bool {
+        if !self.open {
+            return false;
+        }
+        self.keys = true;
+        self.redraw = true;
+        let n = self.widgets.len();
+        let step = |f: Option<usize>, d: i32| (n > 0).then(|| f.map_or(if d > 0 { 0 } else { n - 1 }, |i| (i as i32 + d).rem_euclid(n as i32) as usize));
+        let cur = self.focus.and_then(|i| self.widgets.get(i)).map(|w| w.act);
+        match k {
+            Key::Next => self.focus = step(self.focus, 1),
+            Key::Back => self.focus = step(self.focus, -1),
+            Key::Left | Key::Right => {
+                let d = if k == Key::Right { 1 } else { -1 };
+                if let Some(Act::Slide(s)) = cur {
+                    let v = self.slider(s);
+                    *v = (*v + 0.05 * d as f32).clamp(0.05, 1.0);
+                    self.fx.push(Fx::Save);
+                } else {
+                    self.focus = step(self.focus, d);
+                }
+            }
+            Key::Press => {
+                if let Some(a) = cur {
+                    self.act(a);
+                    self.want_focus = match a {
+                        Act::Start => Some(Act::Stop),
+                        Act::Stop => Some(Act::Start),
+                        Act::Settings | Act::Options => Some(Act::Back),
+                        Act::Back => Some(Act::Options),
+                        _ => None,
+                    };
+                }
+            }
+            Key::Escape => {
+                if self.view == View::Main {
+                    self.close_panel();
+                } else {
+                    self.act(Act::Back);
+                    self.want_focus = Some(Act::Options);
+                }
+            }
+        }
+        // Keep the focused control in view.
+        if let Some(w) = self.focus.and_then(|i| self.widgets.get(i)) {
+            let (top, bottom) = (w.rect[1] - 12.0, w.rect[1] + w.rect[3] + 12.0);
+            let h = self.h.to;
+            if bottom > h {
+                self.scroll = (self.scroll + bottom - h).min(self.scroll_max);
+            } else if top < 0.0 {
+                self.scroll = (self.scroll + top).max(0.0);
+            }
+        }
+        true
+    }
+
+    // ----- time -----
+
+    /// Runs anything that has come due.
+    pub fn tick(&mut self) {
+        let t = self.t;
+        if self.end.is_some_and(|e| t >= e) {
+            self.stop("timer");
+        }
+        if self.moment.is_some_and(|m| t >= m.1) {
+            self.moment = None;
+            self.dirty = true;
+            if !self.hover {
+                self.rest();
+            }
+        }
+        if t >= self.leave_at {
+            self.leave_at = NEVER;
+            self.hover = false;
+            if !self.open {
+                self.rest();
+            }
+            self.dirty = true;
+        }
+        if t >= self.dim_at {
+            self.dim_at = NEVER;
+            self.dim = self.cfg.dim;
+            self.dirty = true;
+        }
+        if t >= self.tuck_at {
+            self.tuck_at = NEVER;
+            self.tuck = self.cfg.hide;
+            self.dirty = true;
+        }
+        if t >= self.blink_at {
+            self.blink_at = t + self.rng.range(7.0, 13.0) as f64;
+            if self.on && !self.dim && !self.calm && !self.away {
+                self.lid.to = 0.05;
+                self.open_eye_at = t + 0.13;
+            }
+        }
+        if t >= self.open_eye_at {
+            self.open_eye_at = NEVER;
+            self.lid.to = self.on as u8 as f32;
+        }
+        if t >= self.nudge_at {
+            self.nudge_at = t + 60.0;
+            if !self.open && !self.hover {
+                self.nudge = (self.rng.range(-4.0, 4.0).round(), self.rng.range(0.0, 4.0).round());
+                self.dirty = true;
+            }
+        }
+        if self.on {
+            let s = if self.open || self.hover { hms(self.seconds()) } else { self.mini() };
+            if s != self.said {
+                self.said = s;
+                self.redraw = true;
+                self.dirty |= !self.open;
+            }
+        }
+    }
+
+    /// The mouse is over something that can be clicked.
+    pub fn pointing(&self) -> bool {
+        !self.dragging() && self.cursor.is_some_and(|p| self.widgets.iter().any(|w| inside(&w.rect, p)))
+    }
+
+    /// When tick next needs to run, in seconds from now.
+    pub fn due(&self) -> f64 {
+        let mut at = [self.leave_at, self.dim_at, self.tuck_at, self.open_eye_at, self.nudge_at, self.end.unwrap_or(NEVER), self.moment.map_or(NEVER, |m| m.1)]
+            .into_iter()
+            .fold(NEVER, f64::min);
+        if self.on {
+            if !self.dim {
+                at = at.min(self.blink_at);
+            }
+            let every = if self.open || self.hover { 1.0 } else { 60.0 };
+            at = at.min(self.t + every - (self.t - self.started).rem_euclid(every) + 0.005);
+        }
+        (at - self.t).max(0.0)
+    }
+
+    /// True while pictures inside the panel keep moving.
+    pub fn live(&self) -> bool {
+        self.open && !self.away && (self.view == View::Options || self.view == View::Main && !self.calm)
+    }
+
+    fn springs(&mut self) -> [&mut Spring; 12] {
+        [&mut self.w, &mut self.h, &mut self.cx, &mut self.y, &mut self.a, &mut self.glow, &mut self.ex, &mut self.ey, &mut self.es, &mut self.lid, &mut self.px, &mut self.py]
+    }
+
+    /// Advances all motion. Returns true while anything still moves.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let calm = self.calm;
+        let mut busy = false;
+        for (i, s) in self.springs().into_iter().enumerate() {
+            // Reduced motion keeps gentle fades (alpha and glow) and drops movement.
+            if calm && i != 4 && i != 5 {
+                s.snap(s.to);
+            }
+            busy |= s.step(dt);
+        }
+        let on = self.mode() as usize;
+        let hidden = self.tuck && !self.open && !self.hover && self.moment.is_none();
+        for (i, f) in self.fades.iter_mut().enumerate() {
+            if i == on && !hidden {
+                if f.wait > 0.0 {
+                    f.wait -= dt;
+                    busy = true;
+                } else if f.a < 1.0 {
+                    f.a = (f.a + dt / 0.26).min(1.0);
+                    busy = true;
+                }
+            } else {
+                f.wait = 0.09;
+                if f.a > 0.0 {
+                    f.a = (f.a - dt / 0.12).max(0.0);
+                    busy = true;
+                }
+            }
+        }
+        for (i, v) in self.views.iter_mut().enumerate() {
+            let to = (i == self.view as usize) as u8 as f32;
+            if *v != to {
+                *v = if calm {
+                    to
+                } else if to > *v {
+                    (*v + dt / 0.28).min(1.0)
+                } else {
+                    (*v - dt / 0.12).max(0.0)
+                };
+                busy = true;
+            }
+        }
+        for e in self.ease.values_mut() {
+            if e.0 != e.1 {
+                e.0 += (e.1 - e.0) * (1.0 - (-dt * 18.0).exp());
+                if calm || (e.1 - e.0).abs() < 0.01 {
+                    e.0 = e.1;
+                }
+                busy = true;
+            }
+        }
+        busy
+    }
+
+    // ----- layout and drawing -----
+
+    fn panel_height(&self, v: View) -> f32 {
+        match v {
+            View::Main => 382.0 + if self.cfg.duration < 0 { 40.0 } else { 0.0 } + if self.warns() { 22.0 } else { 0.0 },
+            View::Options => {
+                let rows = match self.cfg.saver {
+                    SaverKind::Matrix => 9.0,
+                    _ => 8.0,
+                };
+                232.0 + rows * ROW + PAD + if self.blank() { 32.0 } else { 0.0 }
+            }
+            View::Settings => 66.0 + 5.0 * ROW + 14.0 + 36.0 + 34.0 + 10.0,
+        }
+    }
+
+    fn warns(&self) -> bool {
+        self.on && self.managed
+    }
+
+    /// Drift with nothing to show.
+    fn blank(&self) -> bool {
+        let o = self.cfg.words();
+        self.cfg.saver == SaverKind::Drift && !o.clock && !o.date && o.message.trim().is_empty()
+    }
+
+    fn steady(s: &str) -> String {
+        s.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect()
+    }
+
+    /// Works out where everything should move to.
+    pub fn retarget(&mut self, c: &mut dyn Canvas) {
+        self.dirty = false;
+        self.redraw = true;
+        let m = self.mode();
+        let (mut w, mut h) = match m {
+            Mode::RestOff => (58.0, 30.0),
+            Mode::RestOn => (37.0 + c.measure(&Self::steady(&self.mini()), MINI) + 14.0, 30.0),
+            Mode::HoverOff => (47.0 + c.measure("Keep me awake", PILL) + 12.0 + 37.0, 44.0),
+            Mode::HoverOn => (47.0 + c.measure(&Self::steady(&hms(self.seconds())), PILL) + 14.0 + c.measure("Stop", BOLD) + 28.0 + 4.0 + 37.0, 44.0),
+            Mode::Moment => (176.0, 88.0),
+            Mode::Panel => {
+                let full = self.panel_height(self.view);
+                let h = full.min(self.room.1 - 2.0 * TOP);
+                self.scroll_max = full - h;
+                self.scroll = self.scroll.clamp(0.0, self.scroll_max);
+                (PANEL, h)
+            }
+        };
+        let rest = matches!(m, Mode::RestOff | Mode::RestOn);
+        let tucked = self.tuck && rest;
+        let panel = m == Mode::Panel;
+        let (ex, ey, es) = match m {
+            Mode::Panel => (42.0, 42.0, if self.view == View::Main { 1.65 } else { 0.0 }),
+            Mode::Moment => (w / 2.0, 33.0, 1.7),
+            Mode::RestOff => (w / 2.0, h / 2.0, 0.8),
+            Mode::RestOn => (20.0, h / 2.0, 0.8),
+            _ => (26.0, h / 2.0, 0.98),
+        };
+        if tucked {
+            (w, h) = (64.0, 5.0);
+        }
+        self.w.to = w;
+        self.h.to = h;
+        (self.ex.to, self.ey.to) = if tucked { (w / 2.0, h / 2.0) } else { (ex, ey) };
+        self.es.to = if tucked { 0.0 } else { es };
+        let lim = w / 2.0 + 8.0;
+        self.cx.to = (self.cfg.across * self.room.0 + self.nudge.0).clamp(lim, (self.room.0 - lim).max(lim));
+        self.y.to = if self.away {
+            -14.0
+        } else if tucked {
+            0.0
+        } else {
+            TOP + if panel { 0.0 } else { self.nudge.1 }
+        };
+        self.a.to = if self.away {
+            0.0
+        } else if self.dim && rest && !tucked {
+            0.45
+        } else {
+            1.0
+        };
+        if self.open_eye_at == NEVER {
+            self.lid.to = self.on as u8 as f32;
+        }
+        self.glow.to = if self.on { 0.5 } else { 0.0 };
+        if !self.hover && !self.open {
+            self.px.to = 0.0;
+            self.py.to = 0.0;
+        }
+    }
+
+    pub fn draw(&mut self, c: &mut dyn Canvas) {
+        self.redraw = false;
+        self.widgets.clear();
+        self.field = None;
+        let (w, h) = (self.w.x.max(20.0), self.h.x.max(4.0));
+        let radius = (h / 2.0).min(34.0);
+        c.round(0.0, 0.0, w, h, radius, BLACK, 1.0);
+        c.push(0.0, 0.0, w, h, radius);
+        let current = self.mode();
+        for m in [Mode::RestOff, Mode::RestOn, Mode::HoverOff, Mode::HoverOn, Mode::Moment, Mode::Panel] {
+            let a = self.fades[m as usize].a;
+            let rec = m == current && !self.away;
+            if a <= 0.0 && !rec {
+                continue;
+            }
+            let ease = 1.0 - (1.0 - a).powi(3);
+            c.push_look(0.0, 0.0, if self.calm { 1.0 } else { 0.95 + 0.05 * ease }, w / 2.0, a * a * (3.0 - 2.0 * a));
+            match m {
+                Mode::Panel => self.draw_panel(c, rec, w, h),
+                _ => self.draw_pill(c, m, rec),
+            }
+            c.pop();
+        }
+        let open = self.lid.x.clamp(0.0, 1.08);
+        if self.es.x > 0.02 {
+            c.eye(self.ex.x, self.ey.x, self.es.x, open, (self.px.x, self.py.x), SLEEPY.mix(AMBER, open.min(1.0)));
+        }
+        if let Some(a) = self.want_focus {
+            if let Some(i) = self.widgets.iter().position(|w| w.act == a) {
+                self.focus = Some(i);
+                self.want_focus = None;
+            }
+        }
+        if let (true, Some(f)) = (self.keys, self.focus.and_then(|i| self.widgets.get(i))) {
+            let r = f.rect;
+            c.round_line(r[0] - 3.0, r[1] - 3.0, r[2] + 6.0, r[3] + 6.0, (r[3] / 2.0 + 3.0).min(17.0), 2.0, AMBER, 1.0);
+        }
+        c.pop();
+        if self.open {
+            self.pictured = self.t;
+        }
+    }
+
+    fn add(&mut self, rec: bool, r: [f32; 4], act: Act) -> bool {
+        let r = [r[0] + self.org.0, r[1] + self.org.1, r[2], r[3]];
+        if rec {
+            self.widgets.push(Widget { rect: r, act });
+        }
+        rec && self.cursor.is_some_and(|p| inside(&r, p))
+    }
+
+    fn glide(&mut self, id: u32, to: f32) -> f32 {
+        let e = self.ease.entry(id).or_insert((to, to));
+        e.1 = to;
+        e.0
+    }
+
+    fn draw_pill(&mut self, c: &mut dyn Canvas, m: Mode, rec: bool) {
+        self.org = (0.0, 0.0);
+        let base = |cy: f32, f: Font| cy + f.size * CAP / 2.0;
+        match m {
+            Mode::RestOff | Mode::RestOn => {
+                if m == Mode::RestOn {
+                    c.text(&self.mini(), MINI, 37.0, base(15.0, MINI), Align::Left, AMBER, 1.0);
+                }
+                let (w, h) = (self.w.to, self.h.to);
+                self.add(rec, [0.0, 0.0, w, h], Act::Open);
+            }
+            Mode::HoverOff => {
+                let tw = c.measure("Keep me awake", PILL);
+                let hot = self.add(rec, [0.0, 0.0, 47.0 + tw + 12.0, 44.0], Act::Start);
+                c.text("Keep me awake", PILL, 47.0, base(22.0, PILL), Align::Left, if hot { AMBER } else { INK }, 1.0);
+                self.round_icon(c, rec, 47.0 + tw + 12.0, 7.0, Icon::Down, Act::Open);
+            }
+            Mode::HoverOn => {
+                let s = hms(self.seconds());
+                let tw = c.measure(&Self::steady(&s), PILL);
+                c.text(&s, PILL, 47.0, base(22.0, PILL), Align::Left, AMBER, 1.0);
+                let bw = c.measure("Stop", BOLD) + 28.0;
+                let x = 47.0 + tw + 14.0;
+                self.button(c, rec, [x, 7.0, bw, 30.0], "Stop", BOLD, WELL2, LIT, INK, Act::Stop);
+                self.round_icon(c, rec, x + bw + 4.0, 7.0, Icon::Down, Act::Open);
+            }
+            Mode::Moment => {
+                let s = self.moment.map_or("", |m| m.0);
+                c.label(s, PILL, 88.0, 67.0, INK, 1.0);
+            }
+            Mode::Panel => {}
+        }
+    }
+
+    fn button(&mut self, c: &mut dyn Canvas, rec: bool, r: [f32; 4], s: &str, f: Font, bg: Color, hot: Color, ink: Color, act: Act) {
+        let over = self.add(rec, r, act);
+        let down = over && self.press.as_ref().is_some_and(|p| p.act == Some(act));
+        let k = if down { 0.0125 } else { 0.0 };
+        let r = [r[0] + r[2] * k, r[1] + r[3] * k, r[2] * (1.0 - 2.0 * k), r[3] * (1.0 - 2.0 * k)];
+        c.round(r[0], r[1], r[2], r[3], (r[3] / 2.0).min(15.0), if over { hot } else { bg }, 1.0);
+        c.label(s, f, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0, ink, 1.0);
+    }
+
+    fn round_icon(&mut self, c: &mut dyn Canvas, rec: bool, x: f32, y: f32, icon: Icon, act: Act) {
+        let over = self.add(rec, [x, y, 30.0, 30.0], act);
+        c.round(x, y, 30.0, 30.0, 15.0, if over { LIT } else { WELL }, 1.0);
+        let k = 14.0 / 16.0;
+        let at = |px: f32, py: f32| (x + 8.0 + px * k, y + 8.0 + py * k);
+        let mut line = |p: &[(f32, f32)]| {
+            let v: Vec<_> = p.iter().map(|p| at(p.0, p.1)).collect();
+            c.line(&v, 1.75, INK, 1.0);
+        };
+        match icon {
+            Icon::Down => line(&[(4.0, 6.0), (8.0, 10.0), (12.0, 6.0)]),
+            Icon::Left => line(&[(9.5, 3.0), (4.5, 8.0), (9.5, 13.0)]),
+            Icon::Minus => line(&[(3.0, 8.0), (13.0, 8.0)]),
+            Icon::Plus => {
+                line(&[(3.0, 8.0), (13.0, 8.0)]);
+                line(&[(8.0, 3.0), (8.0, 13.0)]);
+            }
+            Icon::Sliders => {
+                line(&[(2.0, 5.0), (8.0, 5.0)]);
+                line(&[(12.0, 5.0), (14.0, 5.0)]);
+                line(&[(2.0, 11.0), (4.0, 11.0)]);
+                line(&[(8.0, 11.0), (14.0, 11.0)]);
+                for (px, py) in [(10.0, 5.0), (6.0, 11.0)] {
+                    let (cx, cy) = at(px, py);
+                    c.round_line(cx - 1.8, cy - 1.8, 3.6, 3.6, 1.8, 1.6, INK, 1.0);
+                }
+            }
+        }
+    }
+
+    /// A row of choices with a highlight that slides between them. w = 0 fits the labels.
+    fn segments(&mut self, c: &mut dyn Canvas, rec: bool, id: u32, right: f32, y: f32, w: f32, labels: &[&str], sel: usize, act: impl Fn(usize) -> Act) {
+        let mut widths: Vec<f32> = labels.iter().map(|l| c.measure(l, Font::ui(13.0, 500)) + 18.0).collect();
+        if w > 0.0 {
+            widths.fill((w - 6.0) / labels.len() as f32);
+        }
+        let total: f32 = widths.iter().sum::<f32>() + 6.0;
+        let left = right - total;
+        c.round(left, y, total, 36.0, 11.0, WELL, 1.0);
+        let at: f32 = widths[..sel].iter().sum();
+        let hx = self.glide(id, at);
+        let hw = self.glide(id + 1, widths[sel]);
+        c.round(left + 3.0 + hx, y + 3.0, hw, 30.0, 8.0, LIT, 1.0);
+        let mut x = left + 3.0;
+        for (i, l) in labels.iter().enumerate() {
+            let over = self.add(rec, [x, y + 3.0, widths[i], 30.0], act(i));
+            c.label(l, Font::ui(13.0, 500), x + widths[i] / 2.0, y + 18.0, if i == sel || over { INK } else { DIM }, 1.0);
+            x += widths[i];
+        }
+    }
+
+    fn row(&mut self, c: &mut dyn Canvas, y: f32, name: &str, note: &str, first: bool) {
+        if !first {
+            c.rect(PAD, y, INNER, 1.0, Color::hex(0x1f1f23), 1.0);
+        }
+        if note.is_empty() {
+            c.text(name, BODY, PAD, y + 22.0 + 4.55, Align::Left, INK, 1.0);
+        } else {
+            c.text(name, BODY, PAD, y + 18.0, Align::Left, INK, 1.0);
+            c.text(note, SMALL, PAD, y + 34.0, Align::Left, DIM, 1.0);
+        }
+    }
+
+    fn switch(&mut self, c: &mut dyn Canvas, rec: bool, y: f32, f: Flag) {
+        let on = self.flag(f);
+        let (x, y) = (RIGHT - 42.0, y + (ROW - 25.0) / 2.0);
+        self.add(rec, [x, y, 42.0, 25.0], Act::Flip(f));
+        // Each screensaver has its own switches, so they must not animate into each other.
+        let k = self.glide(100 + f as u32 * 4 + self.cfg.saver as u32, on as u8 as f32);
+        c.round(x, y, 42.0, 25.0, 12.5, LIT.mix(AMBER, k), 1.0);
+        c.round(x + 3.0 + 17.0 * k, y + 3.0, 19.0, 19.0, 9.5, Color(1.0, 1.0, 1.0), 1.0);
+    }
+
+    fn track(&mut self, c: &mut dyn Canvas, rec: bool, y: f32, s: Slide) {
+        let v = (*self.slider(s) - 0.05) / 0.95;
+        let (x, w, cy) = (RIGHT - 170.0, 170.0, y + ROW / 2.0);
+        // The knob stays inside the track, so the usable width is a little shorter.
+        self.add(rec, [x + 9.0, cy - 13.0, w - 18.0, 26.0], Act::Slide(s));
+        let k = x + 9.0 + v * (w - 18.0);
+        c.round(x, cy - 2.0, w, 4.0, 2.0, LIT, 1.0);
+        c.round(x, cy - 2.0, k - x, 4.0, 2.0, AMBER, 1.0);
+        c.round(k - 9.0, cy - 9.0, 18.0, 18.0, 9.0, Color(1.0, 1.0, 1.0), 1.0);
+    }
+
+    fn dots(&mut self, c: &mut dyn Canvas, rec: bool, y: f32, colors: &[u32], sel: usize, pick: Pick) {
+        let mut x = RIGHT - (colors.len() as f32 * 33.0 - 11.0);
+        for (i, v) in colors.iter().enumerate() {
+            let y = y + 11.0;
+            self.add(rec, [x, y, 22.0, 22.0], Act::Choose(pick, i));
+            c.round(x, y, 22.0, 22.0, 11.0, Color::hex(*v), 1.0);
+            if i == sel {
+                c.round_line(x - 3.0, y - 3.0, 28.0, 28.0, 14.0, 2.0, INK, 1.0);
+            }
+            x += 33.0;
+        }
+    }
+
+    fn draw_panel(&mut self, c: &mut dyn Canvas, rec: bool, w: f32, h: f32) {
+        // The panel keeps its full width while the island is still growing around it.
+        let left = (w - PANEL) / 2.0;
+        for v in [View::Main, View::Options, View::Settings] {
+            let a = self.views[v as usize];
+            let rec = rec && v == self.view;
+            if a <= 0.0 && !rec {
+                continue;
+            }
+            let k = (1.0 - a).powi(3) * if v == View::Main { -26.0 } else { 26.0 };
+            let scroll = if v == self.view { self.scroll } else { 0.0 };
+            c.push_look(left + if self.calm { 0.0 } else { k }, -scroll, 1.0, 0.0, a);
+            self.org = (left, -scroll);
+            match v {
+                View::Main => self.draw_main(c, rec),
+                View::Options => self.draw_options(c, rec),
+                View::Settings => self.draw_settings(c, rec),
+            }
+            c.pop();
+        }
+        if self.scroll_max > 1.0 && self.open {
+            let full = h + self.scroll_max;
+            let bar = (h - 40.0) * h / full;
+            c.round(w - 7.0, 20.0 + (h - 40.0 - bar) * self.scroll / self.scroll_max, 3.0, bar, 1.5, LIT, 1.0);
+        }
+        self.org = (0.0, 0.0);
+    }
+
+    fn tick_for(&self) -> (f64, f32) {
+        (self.t, ((self.t - self.pictured) as f32).clamp(0.0, 0.1))
+    }
+
+    fn draw_main(&mut self, c: &mut dyn Canvas, rec: bool) {
+        let title = if self.on { "Keeping your screen on" } else { "Your screen can sleep" };
+        let sub = match (self.on, self.end, self.cfg.minutes()) {
+            (true, Some(_), _) => format!("{} left", hms(self.seconds())),
+            (true, None, _) => format!("{} so far", hms(self.seconds())),
+            (_, _, 0) => "Will run until you stop it".into(),
+            (_, _, m) => format!("Will run for {}", span(m as i64)),
+        };
+        c.text(title, Font::ui(16.0, 600), 78.0, 39.0, Align::Left, INK, 1.0);
+        c.text(&sub, BODY, 78.0, 58.0, Align::Left, DIM, 1.0);
+        self.round_icon(c, rec, RIGHT - 30.0, 27.0, Icon::Sliders, Act::Settings);
+
+        let sel = DURATIONS.iter().position(|d| *d == self.cfg.duration).unwrap_or(4);
+        self.segments(c, rec, 1, RIGHT, 80.0, INNER, &["∞", "30 min", "1 h", "2 h", "Custom"], sel, |i| Act::Duration(DURATIONS[i]));
+        let mut y = 116.0;
+        if self.cfg.duration < 0 {
+            y += 10.0;
+            self.round_icon(c, rec, PAD, y, Icon::Minus, Act::Less);
+            c.label(&span(self.cfg.custom as i64), BOLD, PANEL / 2.0, y + 15.0, INK, 1.0);
+            self.round_icon(c, rec, RIGHT - 30.0, y, Icon::Plus, Act::More);
+            y += 30.0;
+        }
+        y += 12.0;
+        let big = Font::ui(15.0, 600);
+        if self.on {
+            self.button(c, rec, [PAD, y, INNER, 46.0], "Stop", big, WELL2, LIT, INK, Act::Stop);
+        } else {
+            self.button(c, rec, [PAD, y, INNER, 46.0], "Keep me awake", big, AMBER, Color::hex(0xffc173), ON_AMBER, Act::Start);
+        }
+        if self.warns() {
+            c.label("A policy on this PC may still lock your screen", SMALL, PANEL / 2.0, y + 62.0, DIM, 1.0);
+            y += 22.0;
+        }
+        y += 66.0;
+        c.text("Screensaver", BOLD, PAD, y + 13.0, Align::Left, INK, 1.0);
+        let when = if self.cfg.idle > 0 { format!("Starts after {} away", span(self.cfg.idle as i64)) } else { "Starts only when you ask".into() };
+        c.text(&when, BODY, RIGHT, y + 13.0, Align::Right, DIM, 1.0);
+        y += 27.0;
+        let (t, dt) = self.tick_for();
+        for k in SaverKind::ALL {
+            let x = PAD + k as usize as f32 * 118.0;
+            let over = self.add(rec, [x, y, 108.0, 91.0], Act::Saver(k));
+            c.push(x, y, 108.0, 66.0, 12.0);
+            self.thumbs[k as usize].frame(c, &Tick { cfg: &self.cfg, now: &self.now, t, dt, calm: self.calm });
+            c.pop();
+            let sel = self.cfg.saver == k;
+            if sel {
+                c.round_line(x - 3.0, y - 3.0, 114.0, 72.0, 15.0, 2.0, AMBER, 1.0);
+            } else {
+                c.round_line(x + 0.5, y + 0.5, 107.0, 65.0, 11.5, 1.0, if over { DIM } else { EDGE }, 1.0);
+            }
+            c.label(k.name(), Font::ui(13.0, 500), x + 54.0, y + 82.0, if sel || over { INK } else { DIM }, 1.0);
+        }
+        y += 105.0;
+        let name = format!("{} options", self.cfg.saver.name());
+        self.button(c, rec, [PAD, y, 167.0, 36.0], &name, BOLD, WELL, WELL2, INK, Act::Options);
+        self.button(c, rec, [PAD + 177.0, y, 167.0, 36.0], "Start now", BOLD, WELL, WELL2, INK, Act::SaverNow);
+    }
+
+    fn head(&mut self, c: &mut dyn Canvas, rec: bool, title: &str) {
+        self.round_icon(c, rec, PAD, PAD, Icon::Left, Act::Back);
+        c.text(title, Font::ui(16.0, 600), PAD + 42.0, PAD + 15.0 + 5.6, Align::Left, INK, 1.0);
+    }
+
+    fn draw_options(&mut self, c: &mut dyn Canvas, rec: bool) {
+        let kind = self.cfg.saver;
+        self.head(c, rec, kind.name());
+        let (t, dt) = self.tick_for();
+        c.push(PAD, 66.0, INNER, 158.0, 16.0);
+        if let Some(p) = &mut self.preview {
+            p.frame(c, &Tick { cfg: &self.cfg, now: &self.now, t, dt, calm: self.calm });
+        }
+        c.pop();
+        c.round_line(PAD + 0.5, 66.5, INNER - 1.0, 157.0, 15.5, 1.0, EDGE, 1.0);
+        let mut y = 232.0;
+        if self.blank() {
+            c.text("Nothing is turned on, so the screen will stay black.", BODY, PAD, y + 20.0, Align::Left, AMBER, 1.0);
+            y += 32.0;
+        }
+
+        self.row(c, y, "Message", "", true);
+        let fx = PAD + c.measure("Message", BODY) + 16.0;
+        let field = [fx, y + 6.0, RIGHT - fx, 32.0];
+        self.add(rec, field, Act::Message);
+        c.round(field[0], field[1], field[2], field[3], 9.0, WELL, 1.0);
+        if rec {
+            self.field = Some([field[0] + self.org.0, field[1] + self.org.1, field[2], field[3]]);
+        }
+        if !self.editing {
+            let m = self.cfg.words().message.clone();
+            let (s, ink) = if m.is_empty() { ("No message", Color::hex(0x8a8a91)) } else { (m.as_str(), INK) };
+            c.push(field[0] + 10.0, field[1], field[2] - 20.0, field[3], 0.0);
+            c.text(s, BODY, 1.0, 16.0 + 4.55, Align::Left, ink, 1.0);
+            c.pop();
+        }
+        y += ROW;
+        self.row(c, y, "Clock", "", false);
+        self.switch(c, rec, y, Flag::Clock);
+        y += ROW;
+
+        // Hours and seconds mean nothing without a clock.
+        let clock = self.cfg.words().clock;
+        let id = 20 + kind as u32 * 10;
+        c.push_look(0.0, 0.0, 1.0, 0.0, if clock { 1.0 } else { 0.38 });
+        self.row(c, y, "Hours", "", false);
+        let sel = !self.cfg.words().h24 as usize;
+        self.segments(c, rec && clock, id, RIGHT, y + 4.0, 0.0, &["24-hour", "12-hour"], sel, |i| Act::Choose(Pick::Hours, i));
+        y += ROW;
+        self.row(c, y, "Seconds", "", false);
+        self.switch(c, rec && clock, y, Flag::Seconds);
+        c.pop();
+        y += ROW;
+        self.row(c, y, "Date", "", false);
+        self.switch(c, rec, y, Flag::Date);
+        y += ROW;
+
+        match kind {
+            SaverKind::Matrix => {
+                self.row(c, y, "Colour", "", false);
+                self.dots(c, rec, y, &MATRIX_COLORS, self.cfg.matrix_color, Pick::MatrixColor);
+                y += ROW;
+                self.row(c, y, "Characters", "", false);
+                self.segments(c, rec, 60, RIGHT, y + 4.0, 0.0, &["Kana", "Latin", "Binary"], self.cfg.glyphs, |i| Act::Choose(Pick::Glyphs, i));
+                y += ROW;
+                self.row(c, y, "Speed", "", false);
+                self.track(c, rec, y, Slide::MatrixSpeed);
+                y += ROW;
+                self.row(c, y, "Density", "", false);
+                self.track(c, rec, y, Slide::Density);
+            }
+            SaverKind::Drift => {
+                self.row(c, y, "Weight", "", false);
+                self.segments(c, rec, 64, RIGHT, y + 4.0, 0.0, &["Thin", "Regular", "Bold"], self.cfg.weight, |i| Act::Choose(Pick::Weight, i));
+                y += ROW;
+                self.row(c, y, "Colour", "", false);
+                self.dots(c, rec, y, &DRIFT_COLORS, self.cfg.drift_color, Pick::DriftColor);
+                y += ROW;
+                self.row(c, y, "Brightness", "", false);
+                self.track(c, rec, y, Slide::DriftBright);
+            }
+            SaverKind::Aurora => {
+                self.row(c, y, "Palette", "", false);
+                self.segments(c, rec, 68, RIGHT, y + 4.0, 0.0, &["Boreal", "Ember", "Tide"], self.cfg.palette, |i| Act::Choose(Pick::Palette, i));
+                y += ROW;
+                self.row(c, y, "Speed", "", false);
+                self.track(c, rec, y, Slide::AuroraSpeed);
+                y += ROW;
+                self.row(c, y, "Brightness", "", false);
+                self.track(c, rec, y, Slide::AuroraBright);
+            }
+        }
+    }
+
+    fn draw_settings(&mut self, c: &mut dyn Canvas, rec: bool) {
+        self.head(c, rec, "Settings");
+        let mut y = 66.0;
+        self.row(c, y, "Screensaver after", "", true);
+        let sel = IDLE_CHOICES.iter().position(|i| *i == self.cfg.idle).unwrap_or(1);
+        self.segments(c, rec, 72, RIGHT, y + 4.0, 0.0, &["1 min", "5", "10", "30", "Never"], sel, |i| Act::Choose(Pick::Idle, i));
+        for (f, name, note) in [
+            (Flag::Dim, "Dim when still", "Protects OLED screens"),
+            (Flag::Hide, "Hide when still", "Touch the top edge to bring it back"),
+            (Flag::Boot, "Start with Windows", ""),
+            (Flag::Verbose, "Detailed log", "Turn on before reproducing a problem"),
+        ] {
+            y += ROW;
+            self.row(c, y, name, note, false);
+            self.switch(c, rec, y, f);
+        }
+        y += ROW + 14.0;
+        self.button(c, rec, [PAD, y, 167.0, 36.0], "Open log folder", BOLD, WELL, WELL2, INK, Act::Logs);
+        self.button(c, rec, [PAD + 177.0, y, 167.0, 36.0], "Quit Wakeisle", BOLD, WELL, WELL2, INK, Act::Quit);
+        c.label(concat!("Version ", env!("CARGO_PKG_VERSION")), SMALL, PANEL / 2.0, y + 57.0, DIM, 1.0);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Icon {
+    Down,
+    Left,
+    Minus,
+    Plus,
+    Sliders,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Key {
+    Next,
+    Back,
+    Left,
+    Right,
+    Press,
+    Escape,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canvas::fake::Fake;
+
+    struct Rig {
+        i: Island,
+        c: Fake,
+    }
+    impl Rig {
+        fn new() -> Self {
+            let mut i = Island::new(Config::default(), false, false, 4);
+            i.now = Now { h: 9, m: 41, s: 0, date: "Monday 21 December".into() };
+            i.set_room(1280.0, 672.0);
+            let mut r = Rig { i, c: Fake::new(1280.0, 672.0) };
+            r.run(1.0);
+            r
+        }
+        fn run(&mut self, secs: f64) {
+            let end = self.i.t + secs;
+            while self.i.t < end {
+                self.i.t += 0.016;
+                self.i.tick();
+                if self.i.dirty {
+                    self.i.retarget(&mut self.c);
+                }
+                self.i.step(0.016);
+                self.i.draw(&mut self.c);
+                assert_eq!(self.c.depth, 0, "unbalanced push and pop");
+            }
+        }
+        fn find(&self, a: Act) -> (f32, f32) {
+            let w = self.i.widgets.iter().find(|w| w.act == a).unwrap_or_else(|| panic!("{a:?} is not on screen"));
+            (w.rect[0] + w.rect[2] / 2.0, w.rect[1] + w.rect[3] / 2.0)
+        }
+        fn click(&mut self, a: Act) {
+            let p = self.find(a);
+            self.i.pointer_down(p, p.0);
+            self.i.pointer_up(p);
+            self.run(0.6);
+        }
+        fn hover(&mut self) {
+            self.i.pointer_move((20.0, 15.0), 640.0);
+            self.run(0.8);
+        }
+        fn fx(&mut self) -> Vec<Fx> {
+            std::mem::take(&mut self.i.fx)
+        }
+    }
+
+    #[test]
+    fn one_click_keeps_awake_and_one_click_stops() {
+        let mut r = Rig::new();
+        r.hover();
+        r.click(Act::Start);
+        assert!(r.i.on);
+        assert_eq!(r.fx(), [Fx::Awake]);
+        r.run(2.0);
+        r.i.pointer_leave();
+        r.run(8.0);
+        assert!(r.i.on, "leaving the pill must not stop it");
+        assert_eq!(r.i.mode(), Mode::RestOn);
+        assert_eq!(r.i.a.to, 0.45, "the pill should dim to protect the screen");
+        r.hover();
+        r.click(Act::Stop);
+        assert_eq!(r.fx(), [Fx::Asleep("button")]);
+    }
+
+    #[test]
+    fn timer_ends_on_time() {
+        let mut r = Rig::new();
+        r.i.cfg.duration = 30;
+        r.i.start();
+        r.fx();
+        r.run(1.0);
+        assert_eq!(r.i.mini(), "30 min");
+        r.i.t += 30.0 * 60.0 - 3.0;
+        r.i.tick();
+        assert!(r.i.on);
+        r.i.t += 3.0;
+        r.i.tick();
+        assert_eq!(r.fx(), [Fx::Asleep("timer")]);
+    }
+
+    #[test]
+    fn it_goes_completely_still() {
+        let mut r = Rig::new();
+        r.run(12.0);
+        assert!(!r.i.step(0.016) && !r.i.live());
+        assert!(r.i.due() > 5.0, "woke up after only {}s", r.i.due());
+    }
+
+    #[test]
+    fn every_page_fits_and_every_control_works() {
+        for saver in SaverKind::ALL {
+            for page in [Act::Settings, Act::Options] {
+                let mut r = Rig::new();
+                r.i.cfg.saver = saver;
+                r.i.cfg.duration = -1;
+                r.hover();
+                r.click(Act::Open);
+                r.click(page);
+                let all: Vec<Act> = r.i.widgets.iter().map(|w| w.act).collect();
+                assert!(all.len() > 8);
+                for w in &r.i.widgets {
+                    assert!(w.rect[0] >= 19.0 && w.rect[0] + w.rect[2] <= 365.0, "{w:?} sticks out");
+                    assert!(w.rect[1] + w.rect[3] <= r.i.h.to - 8.0, "{w:?} is below the edge {}", r.i.h.to);
+                }
+                for a in all {
+                    if !matches!(a, Act::Back | Act::Choose(Pick::Hours, _) | Act::Flip(Flag::Seconds)) {
+                        r.click(a);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn small_screens_scroll() {
+        let mut r = Rig::new();
+        r.i.set_room(1024.0, 480.0);
+        r.i.open_panel(false);
+        r.run(0.5);
+        r.click(Act::Options);
+        assert!(r.i.h.to <= 460.0 && r.i.scroll_max > 100.0);
+        r.i.wheel(-20.0);
+        r.run(0.2);
+        assert_eq!(r.i.scroll, r.i.scroll_max);
+        assert!(r.find(Act::Slide(Slide::Density)).1 < 460.0);
+    }
+
+    #[test]
+    fn keyboard_reaches_everything() {
+        let mut r = Rig::new();
+        r.i.open_panel(true);
+        r.run(0.6);
+        r.i.key(Key::Press);
+        r.run(0.6);
+        assert!(r.i.on, "Enter should press the main button");
+        for _ in 0..40 {
+            r.i.key(Key::Next);
+            r.run(0.05);
+        }
+        r.i.key(Key::Escape);
+        r.run(0.5);
+        assert!(!r.i.open);
+    }
+
+    #[test]
+    fn dragging_moves_without_clicking() {
+        let mut r = Rig::new();
+        r.hover();
+        let p = r.find(Act::Start);
+        r.i.pointer_down(p, 640.0);
+        for x in [630.0, 500.0, 300.0] {
+            r.i.pointer_move(p, x);
+            r.run(0.1);
+        }
+        r.i.pointer_up(p);
+        r.run(1.0);
+        assert!(!r.i.on);
+        assert!((r.i.cfg.across - 300.0 / 1280.0).abs() < 0.01);
+        assert_eq!(r.fx(), [Fx::Save]);
+    }
+
+    #[test]
+    fn spans_read_naturally() {
+        assert_eq!((span(5), span(60), span(135)), ("5 min".into(), "1 h".into(), "2 h 15 min".into()));
+        assert_eq!(hms(3725.2), "1:02:05");
+    }
+}

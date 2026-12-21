@@ -1,0 +1,202 @@
+//! "wakeisle --snapshot FOLDER" draws every screen of the app to PNG files without opening a
+//! window. Used to check the design, and to make the pictures in the README.
+
+use std::fs;
+
+use windows::core::Result;
+
+use super::gfx::{Eyepiece, Gfx, Soft, Surface};
+use crate::config::{Config, SaverKind};
+use crate::island::{Act, Flag, Island};
+use crate::savers::{Now, Place, Saver, Tick};
+
+const SCALE: f32 = 2.0;
+
+struct Studio {
+    soft: Soft,
+    dir: String,
+}
+
+fn png(path: &str, w: usize, h: usize, stride: usize, px: &[u32]) {
+    fn crc(b: &[u8]) -> u32 {
+        !b.iter().fold(!0u32, |mut c, x| {
+            c ^= *x as u32;
+            for _ in 0..8 {
+                c = if c & 1 == 1 { c >> 1 ^ 0xEDB8_8320 } else { c >> 1 };
+            }
+            c
+        })
+    }
+    let mut raw = Vec::with_capacity(h * (w * 4 + 1));
+    for y in 0..h {
+        raw.push(0);
+        for p in &px[y * stride..y * stride + w] {
+            let a = p >> 24;
+            let un = |c: u32| ((c & 255) * 255).checked_div(a).unwrap_or(0).min(255) as u8;
+            raw.extend([un(p >> 16), un(p >> 8), un(*p), a as u8]);
+        }
+    }
+    let mut z = vec![0x78, 1];
+    let n = raw.chunks(65535).count();
+    for (i, c) in raw.chunks(65535).enumerate() {
+        z.push((i + 1 == n) as u8);
+        z.extend((c.len() as u16).to_le_bytes());
+        z.extend((!(c.len() as u16)).to_le_bytes());
+        z.extend(c);
+    }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), x| {
+        let a = (a + *x as u32) % 65521;
+        (a, (a + b) % 65521)
+    });
+    z.extend((b << 16 | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut chunk = |kind: &[u8], data: &[u8]| {
+        out.extend((data.len() as u32).to_be_bytes());
+        let body = [kind, data].concat();
+        out.extend(&body);
+        out.extend(crc(&body).to_be_bytes());
+    };
+    let mut head = vec![];
+    head.extend((w as u32).to_be_bytes());
+    head.extend((h as u32).to_be_bytes());
+    head.extend([8, 6, 0, 0, 0]);
+    chunk(b"IHDR", &head);
+    chunk(b"IDAT", &z);
+    chunk(b"IEND", &[]);
+    let _ = fs::write(path, out);
+}
+
+fn moment() -> Now {
+    Now { h: 21, m: 41, s: 8, date: "Monday 21 December".into() }
+}
+
+impl Studio {
+    fn settle(&mut self, i: &mut Island, secs: f64) {
+        let end = i.t + secs;
+        if i.dirty {
+            i.retarget(&mut self.soft.pen);
+        }
+        // Drawing once tells the sliding highlights where to go.
+        if let Ok(s) = Surface::new(8, 8) {
+            let _ = self.soft.paint(&s, 8, 8, Eyepiece { scale: 1.0, x: 0.0, y: 0.0, w: 8.0, h: 8.0 }, |p| i.draw(p));
+        }
+        while i.t < end {
+            i.t += 1.0 / 60.0;
+            i.tick();
+            if i.dirty {
+                i.retarget(&mut self.soft.pen);
+            }
+            i.step(1.0 / 60.0);
+        }
+    }
+    fn shoot(&mut self, i: &mut Island, name: &str) -> Result<()> {
+        let (w, h) = (i.w.x, i.h.x);
+        let (pw, ph) = ((w * SCALE).ceil() as i32, (h * SCALE).ceil() as i32);
+        let mut s = Surface::new(pw, ph)?;
+        for _ in 0..if i.open { 70 } else { 1 } {
+            i.t += 0.033;
+            self.soft.paint(&s, pw, ph, Eyepiece { scale: SCALE, x: 0.0, y: 0.0, w, h }, |p| i.draw(p))?;
+        }
+        let stride = s.w as usize;
+        png(&format!("{}/{name}.png", self.dir), pw as usize, ph as usize, stride, s.pixels());
+        Ok(())
+    }
+}
+
+pub fn run(dir: &str) -> Result<()> {
+    let _ = fs::create_dir_all(dir);
+    let g = Gfx::new()?;
+    let mut st = Studio { soft: Soft::new(&g)?, dir: dir.into() };
+    let make = |cfg: Config| {
+        let mut i = Island::new(cfg, false, false, 7);
+        i.now = moment();
+        i.set_room(1280.0, 690.0);
+        i
+    };
+
+    let mut i = make(Config::default());
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "pill-off")?;
+    i.pointer_move((30.0, 15.0), 640.0);
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "hover-off")?;
+    i.act(Act::Start);
+    st.settle(&mut i, 0.8);
+    st.shoot(&mut i, "moment")?;
+    st.settle(&mut i, 1.6);
+    st.shoot(&mut i, "hover-on")?;
+    i.pointer_leave();
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "pill-on")?;
+    i.open_panel(false);
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "panel-on")?;
+    i.act(Act::Stop);
+    i.act(Act::Duration(-1));
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "panel-off")?;
+    i.act(Act::Settings);
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "settings")?;
+    for k in SaverKind::ALL {
+        let mut i = make(Config { saver: k, ..Default::default() });
+        i.open_panel(false);
+        i.act(Act::Options);
+        if k == SaverKind::Drift {
+            i.act(Act::Flip(Flag::Clock));
+        }
+        st.settle(&mut i, 1.0);
+        st.shoot(&mut i, &format!("options-{}", k.name().to_lowercase()))?;
+    }
+
+    // Full screens, large enough to judge.
+    let (w, h) = (1600i32, 900i32);
+    let mut s = Surface::new(w, h)?;
+    let mut cfg = Config::default();
+    cfg.text[2].message = "Render in progress".into();
+    for (n, k, secs) in [
+        ("matrix", SaverKind::Matrix, 6.0),
+        ("matrix-washing-away", SaverKind::Matrix, 12.9),
+        ("matrix-arabic", SaverKind::Matrix, 6.0),
+        ("drift", SaverKind::Drift, 5.0),
+        ("aurora", SaverKind::Aurora, 5.0),
+    ] {
+        let mut cfg = cfg.clone();
+        if n == "matrix-arabic" {
+            cfg.text[0].message = "سأعود بعد خمس دقائق".into();
+            cfg.text[0].seconds = true;
+            cfg.matrix_color = 1;
+        }
+        let mut v = Saver::new(k, Place::Full, 21);
+        let now = moment();
+        let mut t = 50.0;
+        while t < 50.0 + secs {
+            let tick = Tick { cfg: &cfg, now: &now, t, dt: 0.033, calm: false };
+            st.soft.paint(&s, w, h, Eyepiece { scale: 1.0, x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, |p| v.frame(p, &tick))?;
+            t += 0.033;
+        }
+        let stride = s.w as usize;
+        png(&format!("{dir}/saver-{n}.png"), w as usize, h as usize, stride, s.pixels());
+    }
+
+    // The pill waking up, frame by frame.
+    let (w, h) = (420i32, 200i32);
+    let mut s = Surface::new(w, h)?;
+    let mut i = make(Config::default());
+    st.settle(&mut i, 1.0);
+    for f in 0..110 {
+        match f {
+            8 => i.pointer_move((30.0, 15.0), 640.0),
+            30 => i.act(Act::Start),
+            80 => i.pointer_leave(),
+            _ => {}
+        }
+        st.settle(&mut i, 0.05);
+        let (iw, ih) = (i.w.x, i.h.x);
+        let x = (w as f32 - iw * SCALE) / 2.0;
+        st.soft.paint(&s, w, h, Eyepiece { scale: SCALE, x, y: 8.0, w: iw, h: ih }, |p| i.draw(p))?;
+        let stride = s.w as usize;
+        png(&format!("{dir}/wake-{f:03}.png"), w as usize, h as usize, stride, s.pixels());
+    }
+    Ok(())
+}

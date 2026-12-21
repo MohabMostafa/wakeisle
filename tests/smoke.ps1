@@ -1,0 +1,59 @@
+# Runs the real program and checks that it does what it promises. Used by the build on GitHub.
+# It changes Windows settings only for the current session, and quits the program afterwards.
+param([Parameter(Mandatory)][string]$Exe)
+$ErrorActionPreference = 'Stop'
+$Exe = (Resolve-Path $Exe).Path
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class Win {
+  [DllImport("powrprof.dll")] static extern uint CallNtPowerInformation(int l, IntPtr a, uint b, out uint o, uint c);
+  public static uint Power() { uint o; CallNtPowerInformation(16, IntPtr.Zero, 0, out o, 4); return o; }
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint b, out int c, uint d);
+  [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint a, uint b, IntPtr c, uint d);
+  public static int Saver() { int v; SystemParametersInfo(0x10, 0, out v, 0); return v; }
+  public static bool SetSaver(uint on) { return SystemParametersInfo(0x11, on, IntPtr.Zero, 0); }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, IntPtr t);
+  public static IntPtr Find(string c) { return FindWindow(c, IntPtr.Zero); }
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+}
+'@
+$script:failed = 0
+function Check($name, [scriptblock]$test) {
+  foreach ($i in 1..50) { if (& $test) { Write-Host "PASS $name"; return }; Start-Sleep -Milliseconds 200 }
+  Write-Host "FAIL $name"; $script:failed++
+}
+function Send($command) { Start-Process $Exe -ArgumentList $command -Wait }
+
+$before = [Win]::Power() -band 3
+$policy = -not [Win]::SetSaver(1)
+$p = Start-Process $Exe -ArgumentList '--debug' -PassThru
+Check 'the island appears' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
+Send '--start'
+Check 'the screen is kept on' { ([Win]::Power() -band 3) -eq 3 }
+if (-not $policy) { Check 'the Windows screensaver is paused' { [Win]::Saver() -eq 0 } }
+Send '--screensaver'
+Check 'the screensaver opens' { [Win]::Find('WakeisleSaver') -ne [IntPtr]::Zero }
+Start-Sleep 2
+[void][Win]::PostMessage([Win]::Find('WakeisleSaver'), 0x100, [IntPtr]0x41, [IntPtr]0)
+Check 'a key closes the screensaver' { [Win]::Find('WakeisleSaver') -eq [IntPtr]::Zero }
+Send '--stop'
+Check 'the screen may sleep again' { ([Win]::Power() -band 3) -eq $before }
+Check 'the Windows screensaver is back' { $policy -or [Win]::Saver() -eq 1 }
+
+Send '--start'
+Check 'the screen is kept on again' { ([Win]::Power() -band 3) -eq 3 }
+Stop-Process -Id $p.Id -Force
+Check 'a crash does not keep the screen on' { ([Win]::Power() -band 3) -eq $before }
+$p = Start-Process $Exe -ArgumentList '--debug' -PassThru
+Check 'the next start repairs the Windows screensaver' { $policy -or [Win]::Saver() -eq 1 }
+Check 'the island is back' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
+Send '--quit'
+Check 'quitting ends the program' { $p.HasExited }
+
+Write-Host '--- log'
+$log = Get-Content "$env:LOCALAPPDATA\Wakeisle\logs\wakeisle.log" -Encoding UTF8
+$log | Write-Host
+if ($log -match ' (ERROR) ') { Write-Host 'FAIL the log has errors'; $script:failed++ }
+if ($script:failed) { exit 1 }
+exit 0

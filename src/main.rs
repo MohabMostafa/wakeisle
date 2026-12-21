@@ -1,0 +1,20 @@
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+#![cfg_attr(not(windows), allow(dead_code))]
+#![allow(clippy::too_many_arguments)]
+
+mod canvas;
+mod config;
+mod island;
+mod logging;
+mod rng;
+mod savers;
+mod spring;
+#[cfg(windows)]
+mod win;
+
+fn main() {
+    #[cfg(windows)]
+    win::main();
+    #[cfg(not(windows))]
+    eprintln!("Wakeisle runs on Windows only for now.");
+}
