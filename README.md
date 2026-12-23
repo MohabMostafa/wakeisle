@@ -20,7 +20,7 @@ If you leave the PC, Wakeisle can cover the screen with a screensaver that is sa
 - **Light.** It uses no processor time while the island is still, and about 10 MB of memory.
 - **Honest.** It uses the official Windows power request. It does not fake key presses or mouse movement.
 
-<img src="docs/panel.png" alt="The panel with timers, the Stop button and three screensavers, next to the Matrix options">
+<img src="docs/panel.png" alt="The panel with timers, the Stop button and nine screensavers, next to the settings with another font and colour">
 
 ## Get it
 
@@ -48,6 +48,8 @@ gh attestation verify .\wakeisle.exe --repo MohabMostafa/wakeisle
 | Keep the screen on | Point at the island and click **Keep me awake** |
 | Set a timer or choose a screensaver | Click the arrow, or open Wakeisle a second time |
 | Move the island | Drag it along the top edge, also to another monitor |
+| Change the font or colour of the island | Click the arrow, then the sliders button |
+| Change a screensaver, its font or its text | Choose it in the panel, then click its options button |
 | Start the screensaver now | **Start now** in the panel, or right-click the island |
 | End the screensaver | Press a key, click, or move the mouse |
 | Use only the keyboard | Open Wakeisle a second time, then Tab, arrows, Enter and Escape |
@@ -56,11 +58,23 @@ The screen can still turn off if you press the power button, close the lid, or l
 
 ### Screensavers
 
-<img src="docs/savers.png" alt="Matrix, Drift and Aurora">
+<img src="docs/savers.png" alt="The nine screensavers: Matrix, Drift, Aurora, Spring, Summer, Fall, Winter, Last Light and Christmas">
 
-OLED screens can wear unevenly when the same pixels stay lit, so nothing here holds still. In Matrix, the clock and message form out of the rain, wash away, and return somewhere else. In Drift and Aurora, the text moves slowly, fades out and comes back in a new place.
+| Screensaver | What it shows |
+| --- | --- |
+| Matrix | Rain that writes the time and your message |
+| Drift | Only the text, gliding slowly |
+| Aurora | Ribbons of light |
+| Spring | Petals, blossoms and butterflies |
+| Summer | A sun crossing the sea, then fireflies at night |
+| Fall | Leaves on the wind |
+| Winter | Snow and ice crystals |
+| Last Light | A black sun that swallows a broken world, collapses, and is born again |
+| Christmas | A tree of coloured lights turning in the snow |
 
-The time, the date and your own message can be turned on or off for each one.
+OLED screens can wear unevenly when the same pixels stay lit, so nothing here holds still. In Matrix, the clock and message form out of the rain, wash away, and return somewhere else. In all the others, the text moves slowly, fades out and comes back in a new place.
+
+The time, the date, your own message and, on a laptop, the battery can be turned on or off for each one. Each can also use any font installed on your PC. In Matrix, the font applies to the message and the date, because the clock is made of rain.
 
 A moving screensaver lowers the risk of uneven wear. It cannot rule it out, and turning the display off is still the best protection when you do not need it on.
 
@@ -105,7 +119,7 @@ cargo build --release
 cargo test
 ```
 
-The island, its animation and the screensavers in `src` know nothing about Windows and are tested on Linux too. Everything specific to Windows is in `src/win`. `prototype/index.html` is the design the app follows, and opens in any browser.
+The island, its animation and the screensavers in `src` know nothing about Windows and are tested on Linux too. Everything specific to Windows is in `src/win`. `prototype/index.html` is the original design of the island and the first three screensavers, and opens in any browser.
 
 `wakeisle --snapshot FOLDER` draws every screen to PNG files, which is how the pictures above were made.
 

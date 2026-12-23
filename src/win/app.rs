@@ -33,7 +33,7 @@ pub struct App {
     surf: Option<Surface>,
     shade_surf: Option<Surface>,
     /// What the shadow was last drawn for, so it is only redrawn when it changes.
-    shade_key: [i32; 4],
+    shade_key: [i32; 5],
     mon: sys::Monitor,
     /// Where the island's corner falls between pixels.
     offset: (f32, f32),
@@ -121,6 +121,7 @@ impl App {
         let room = mon.room();
         isle.set_room(room.0, room.1);
         isle.now = sys::now();
+        info!("app", "battery: {}", if isle.now.battery.is_some() { "yes" } else { "none" });
         isle.rest();
         let soft = Soft::new(&g)?;
         let tray = Tray::new(&g, hwnd)?;
@@ -132,7 +133,7 @@ impl App {
             soft,
             surf: None,
             shade_surf: None,
-            shade_key: [0; 4],
+            shade_key: [0; 5],
             mon,
             offset: (0.0, 0.0),
             corner: POINT::default(),
@@ -497,7 +498,8 @@ impl App {
         // Shadow first, underneath.
         let m = (MARGIN * s).round();
         let glow = self.isle.glow.x;
-        let key = [(w * s) as i32, (h * s) as i32, (glow * 64.0) as i32, (s * 100.0) as i32];
+        let key = [(w * s) as i32, (h * s) as i32, (glow * 64.0) as i32, (s * 100.0) as i32, self.isle.cfg.color as i32];
+        let tint = self.isle.accent();
         let shade_size = SIZE { cx: (w * s + 2.0 * m).ceil() as i32, cy: (h * s + 2.0 * m).ceil() as i32 };
         let shade_at = POINT { x: (x - m).round() as i32, y: (y - m).round() as i32 };
         let mut draw = || -> Result<()> {
@@ -506,7 +508,7 @@ impl App {
             if !fresh {
                 self.shade_key = key;
                 let stride = sf.w as usize;
-                shadow(sf.pixels(), stride, m, (w * s, h * s), (h / 2.0).min(34.0) * s, s, if h > 60.0 { 0.42 } else { 0.24 }, glow);
+                shadow(sf.pixels(), stride, m, (w * s, h * s), (h / 2.0).min(34.0) * s, s, if h > 60.0 { 0.42 } else { 0.24 }, glow, tint);
             }
             let zero = POINT::default();
             unsafe { UpdateLayeredWindow(self.shade, None, Some(&shade_at), Some(&shade_size), Some(sf.dc), Some(&zero), COLORREF(0), Some(&blend), ULW_ALPHA)? };

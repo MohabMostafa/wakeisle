@@ -21,6 +21,8 @@ pub enum Face {
     Text,
     Display,
     Mono,
+    /// A font the user chose, as returned by "family".
+    Named(u16),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -70,9 +72,17 @@ pub trait Canvas {
     fn round(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, color: Color, a: f32);
     fn round_line(&mut self, x: f32, y: f32, w: f32, h: f32, radius: f32, width: f32, color: Color, a: f32);
     fn line(&mut self, points: &[(f32, f32)], width: f32, color: Color, a: f32);
+    /// A filled shape with straight edges.
+    fn fill(&mut self, points: &[(f32, f32)], color: Color, a: f32);
     /// The eye: 24 units wide at zoom 1, "open" from 0 to 1, pupil offset by (px, py).
     fn eye(&mut self, x: f32, y: f32, zoom: f32, open: f32, pupil: (f32, f32), color: Color);
 
+    /// Uses this installed font wherever Face::Text is asked for. Empty means the usual one.
+    fn text_face(&mut self, name: &str);
+    /// Finds an installed font by name.
+    fn family(&mut self, name: &str) -> Option<Face>;
+    /// Every installed font that can write text, sorted by name.
+    fn families(&mut self) -> Vec<String>;
     fn measure(&mut self, s: &str, font: Font) -> f32;
     /// y is the baseline.
     fn text(&mut self, s: &str, font: Font, x: f32, y: f32, align: Align, color: Color, a: f32);
@@ -98,10 +108,29 @@ pub mod fake {
         pub texts: Vec<(String, f32, f32, f32)>,
         pub image: Vec<u32>,
         pub depth: i32,
+        /// Brightness on a coarse grid, one point every STEP units.
+        pub grid: Vec<f32>,
     }
+    pub const STEP: f32 = 12.0;
     impl Fake {
         pub fn new(w: f32, h: f32) -> Self {
-            Fake { w, h, texts: vec![], image: vec![], depth: 0 }
+            let grid = vec![0.0; (w / STEP) as usize * (h / STEP) as usize];
+            Fake { w, h, texts: vec![], image: vec![], depth: 0, grid }
+        }
+        /// Paints every grid point inside the box that passes the test.
+        fn mark(&mut self, (x0, y0, x1, y1): (f32, f32, f32, f32), c: Color, a: f32, hit: impl Fn(f32, f32) -> bool) {
+            let (nx, ny) = ((self.w / STEP) as usize, (self.h / STEP) as usize);
+            let lo = |v: f32| (v / STEP - 0.5).ceil().max(0.0) as usize;
+            let hi = |v: f32, n: usize| ((v / STEP - 0.5).floor().max(-1.0) + 1.0).min(n as f32) as usize;
+            for gy in lo(y0)..hi(y1, ny) {
+                for gx in lo(x0)..hi(x1, nx) {
+                    if hit((gx as f32 + 0.5) * STEP, (gy as f32 + 0.5) * STEP) {
+                        let p = &mut self.grid[gy * nx + gx];
+                        let a = a.clamp(0.0, 1.0);
+                        *p = *p * (1.0 - a) + c.0.max(c.1).max(c.2) * a;
+                    }
+                }
+            }
         }
     }
     impl Canvas for Fake {
@@ -121,10 +150,46 @@ pub mod fake {
             self.depth -= 1;
             assert!(self.depth >= 0, "pop without push");
         }
-        fn rect(&mut self, _: f32, _: f32, _: f32, _: f32, _: Color, _: f32) {}
-        fn round(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: Color, _: f32) {}
+        fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, c: Color, a: f32) {
+            self.mark((x, y, x + w, y + h), c, a, |_, _| true);
+        }
+        fn round(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: Color, a: f32) {
+            self.mark((x, y, x + w, y + h), c, a, |px, py| {
+                let (dx, dy) = ((px - x - w / 2.0).abs() - w / 2.0 + r, (py - y - h / 2.0).abs() - h / 2.0 + r);
+                dx.max(0.0).hypot(dy.max(0.0)) <= r
+            });
+        }
         fn round_line(&mut self, _: f32, _: f32, _: f32, _: f32, _: f32, _: f32, _: Color, _: f32) {}
-        fn line(&mut self, _: &[(f32, f32)], _: f32, _: Color, _: f32) {}
+        fn line(&mut self, p: &[(f32, f32)], width: f32, c: Color, a: f32) {
+            for s in p.windows(2) {
+                let ((ax, ay), (bx, by), r) = (s[0], s[1], width / 2.0);
+                self.mark((ax.min(bx) - r, ay.min(by) - r, ax.max(bx) + r, ay.max(by) + r), c, a, |px, py| {
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let q = (((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy).max(1e-6)).clamp(0.0, 1.0);
+                    (px - ax - dx * q).hypot(py - ay - dy * q) <= r
+                });
+            }
+        }
+        fn fill(&mut self, p: &[(f32, f32)], c: Color, a: f32) {
+            let b = p.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, q| (b.0.min(q.0), b.1.min(q.1), b.2.max(q.0), b.3.max(q.1)));
+            self.mark(b, c, a, |px, py| {
+                let mut odd = false;
+                for (i, u) in p.iter().enumerate() {
+                    let v = p[(i + 1) % p.len()];
+                    if (u.1 > py) != (v.1 > py) && px < (v.0 - u.0) * (py - u.1) / (v.1 - u.1) + u.0 {
+                        odd = !odd;
+                    }
+                }
+                odd
+            });
+        }
+        fn text_face(&mut self, _: &str) {}
+        fn family(&mut self, name: &str) -> Option<Face> {
+            (name == "Georgia").then_some(Face::Named(0))
+        }
+        fn families(&mut self) -> Vec<String> {
+            (0..60).map(|i| if i == 30 { "Georgia".into() } else { format!("Font {i:02}") }).collect()
+        }
         fn eye(&mut self, _: f32, _: f32, _: f32, _: f32, _: (f32, f32), _: Color) {}
         fn measure(&mut self, s: &str, font: Font) -> f32 {
             s.chars().count() as f32 * font.size * 0.55
@@ -136,8 +201,13 @@ pub mod fake {
             self.texts.push((s.into(), cx, cy, a));
         }
         fn glyph(&mut self, _: Sheet, _: usize, _: usize, _: f32, _: f32, _: f32) {}
-        fn image(&mut self, _: usize, _: usize, p: &[u32]) {
+        fn image(&mut self, w: usize, h: usize, p: &[u32]) {
             self.image = p.to_vec();
+            let (nx, ny) = ((self.w / STEP) as usize, (self.h / STEP) as usize);
+            for (i, g) in self.grid.iter_mut().enumerate() {
+                let v = p[(i / nx * h / ny) * w + i % nx * w / nx];
+                *g = (v >> 16 & 255).max(v >> 8 & 255).max(v & 255) as f32 / 255.0;
+            }
         }
     }
 }

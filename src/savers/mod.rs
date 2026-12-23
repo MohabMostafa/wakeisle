@@ -1,11 +1,15 @@
-//! The three screensavers.
+//! The screensavers.
 //!
 //! OLED rule: nothing may hold still. Text appears, dissolves and returns somewhere else, and
 //! light keeps moving. The tests in this folder enforce it.
 
 mod aurora;
+mod christmas;
 mod floating;
+mod lastlight;
 mod matrix;
+mod scene;
+mod seasons;
 
 #[cfg(windows)]
 pub use matrix::GLYPHS;
@@ -27,6 +31,12 @@ pub enum Place {
     Thumb,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Battery {
+    pub percent: u8,
+    pub charging: bool,
+}
+
 /// Local time, with the date already written for the user's language.
 #[derive(Clone, Default, Debug)]
 pub struct Now {
@@ -34,9 +44,14 @@ pub struct Now {
     pub m: u32,
     pub s: u32,
     pub date: String,
+    /// None on a PC without a battery.
+    pub battery: Option<Battery>,
 }
 
 impl Now {
+    pub fn power(&self, o: &TextOpts) -> Option<Battery> {
+        self.battery.filter(|_| o.battery)
+    }
     pub fn clock(&self, o: &TextOpts) -> String {
         let mut t = if o.h24 { format!("{:02}:{:02}", self.h, self.m) } else { format!("{}:{:02}", if self.h.is_multiple_of(12) { 12 } else { self.h % 12 }, self.m) };
         if o.seconds {
@@ -67,6 +82,9 @@ pub enum Saver {
     Matrix(Box<matrix::Matrix>),
     Drift(floating::Floating),
     Aurora(Box<aurora::Aurora>),
+    Season(Box<seasons::Season>),
+    LastLight(Box<lastlight::LastLight>),
+    Christmas(Box<christmas::Christmas>),
 }
 
 impl Saver {
@@ -75,6 +93,9 @@ impl Saver {
             SaverKind::Matrix => Saver::Matrix(Box::new(matrix::Matrix::new(place, seed))),
             SaverKind::Drift => Saver::Drift(floating::Floating::new(place, seed)),
             SaverKind::Aurora => Saver::Aurora(Box::new(aurora::Aurora::new(place, seed))),
+            SaverKind::Spring | SaverKind::Summer | SaverKind::Fall | SaverKind::Winter => Saver::Season(Box::new(seasons::Season::new(kind, place, seed))),
+            SaverKind::LastLight => Saver::LastLight(Box::new(lastlight::LastLight::new(place, seed))),
+            SaverKind::Christmas => Saver::Christmas(Box::new(christmas::Christmas::new(place, seed))),
         }
     }
     /// Draws one frame over the whole canvas area.
@@ -84,6 +105,9 @@ impl Saver {
         match self {
             Saver::Matrix(m) => m.frame(c, k),
             Saver::Aurora(a) => a.frame(c, k),
+            Saver::Season(s) => s.frame(c, k),
+            Saver::LastLight(s) => s.frame(c, k),
+            Saver::Christmas(s) => s.frame(c, k),
             Saver::Drift(f) => {
                 let look = floating::Look { size: 1.0, weight: WEIGHTS[k.cfg.weight], color: Color::hex(DRIFT_COLORS[k.cfg.drift_color]), alpha: 0.25 + 0.75 * k.cfg.drift_bright };
                 f.frame(c, k, &k.cfg.text[SaverKind::Drift as usize], &look);
@@ -103,7 +127,7 @@ mod tests {
     #[test]
     fn clock_formats() {
         let mut o = Config::default().text[0].clone();
-        let n = |h| Now { h, m: 5, s: 9, date: String::new() };
+        let n = |h| Now { h, m: 5, s: 9, ..Default::default() };
         assert_eq!(n(0).clock(&o), "00:05");
         o.h24 = false;
         assert_eq!(n(0).clock(&o), "12:05");

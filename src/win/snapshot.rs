@@ -7,8 +7,8 @@ use windows::core::Result;
 
 use super::gfx::{Eyepiece, Gfx, Soft, Surface};
 use crate::config::{Config, SaverKind};
-use crate::island::{Act, Flag, Island};
-use crate::savers::{Now, Place, Saver, Tick};
+use crate::island::{Act, Flag, Island, Pick};
+use crate::savers::{Battery, Now, Place, Saver, Tick};
 
 const SCALE: f32 = 2.0;
 
@@ -67,7 +67,7 @@ fn png(path: &str, w: usize, h: usize, stride: usize, px: &[u32]) {
 }
 
 fn moment() -> Now {
-    Now { h: 21, m: 41, s: 8, date: "Monday 21 December".into() }
+    Now { h: 21, m: 41, s: 8, date: "Monday 21 December".into(), battery: Some(Battery { percent: 82, charging: false }) }
 }
 
 impl Studio {
@@ -138,6 +138,19 @@ pub fn run(dir: &str) -> Result<()> {
     i.act(Act::Settings);
     st.settle(&mut i, 1.0);
     st.shoot(&mut i, "settings")?;
+    i.act(Act::Choose(Pick::Color, 5));
+    i.cfg.font = "Georgia".into();
+    i.dirty = true;
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "settings-blue-georgia")?;
+    i.act(Act::Fonts(false));
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "fonts")?;
+    i.act(Act::Back);
+    i.act(Act::Back);
+    i.act(Act::Start);
+    st.settle(&mut i, 1.0);
+    st.shoot(&mut i, "panel-blue-georgia")?;
     for k in SaverKind::ALL {
         let mut i = make(Config { saver: k, ..Default::default() });
         i.open_panel(false);
@@ -146,7 +159,7 @@ pub fn run(dir: &str) -> Result<()> {
             i.act(Act::Flip(Flag::Clock));
         }
         st.settle(&mut i, 1.0);
-        st.shoot(&mut i, &format!("options-{}", k.name().to_lowercase()))?;
+        st.shoot(&mut i, &format!("options-{}", k.key()))?;
     }
 
     // Full screens, large enough to judge.
@@ -160,12 +173,27 @@ pub fn run(dir: &str) -> Result<()> {
         ("matrix-arabic", SaverKind::Matrix, 6.0),
         ("drift", SaverKind::Drift, 5.0),
         ("aurora", SaverKind::Aurora, 5.0),
+        ("spring", SaverKind::Spring, 5.0),
+        ("summer", SaverKind::Summer, 8.0),
+        ("summer-dusk", SaverKind::Summer, 40.0),
+        ("summer-night", SaverKind::Summer, 62.0),
+        ("fall", SaverKind::Fall, 5.0),
+        ("winter", SaverKind::Winter, 5.0),
+        ("last_light-birth", SaverKind::LastLight, 1.2),
+        ("last_light", SaverKind::LastLight, 20.0),
+        ("last_light-collapse", SaverKind::LastLight, 47.6),
+        ("christmas", SaverKind::Christmas, 5.0),
+        ("christmas-georgia", SaverKind::Christmas, 20.0),
     ] {
         let mut cfg = cfg.clone();
         if n == "matrix-arabic" {
             cfg.text[0].message = "سأعود بعد خمس دقائق".into();
             cfg.text[0].seconds = true;
             cfg.matrix_color = 1;
+        }
+        if n == "christmas-georgia" {
+            cfg.text[k as usize].font = "Georgia".into();
+            cfg.text[k as usize].message = "Happy holidays".into();
         }
         let mut v = Saver::new(k, Place::Full, 21);
         let now = moment();

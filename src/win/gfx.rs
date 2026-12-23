@@ -1,5 +1,6 @@
 //! Direct2D and DirectWrite behind the Canvas trait.
 
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -15,7 +16,7 @@ use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::canvas::{Align, Canvas, Color, Font, Sheet, CAP, WHITE};
+use crate::canvas::{Align, Canvas, Color, Face, Font, Sheet, CAP, WHITE};
 use crate::savers::GLYPHS;
 use crate::{info, warn};
 
@@ -26,6 +27,10 @@ pub struct Gfx {
     d2d: ID2D1Factory,
     dw: IDWriteFactory,
     faces: [HSTRING; 3],
+    fonts: Option<IDWriteFontCollection>,
+    /// Chosen fonts by name. Face::Named holds the position. None: not installed.
+    named: RefCell<Vec<(String, Option<HSTRING>)>>,
+    families: OnceCell<Vec<String>>,
     rain: HSTRING,
     round: ID2D1StrokeStyle,
 }
@@ -64,8 +69,62 @@ impl Gfx {
                 },
                 None,
             )?;
-            Ok(Rc::new(Gfx { d2d, dw, faces, rain, round }))
+            Ok(Rc::new(Gfx { d2d, dw, faces, fonts, named: RefCell::default(), families: OnceCell::new(), rain, round }))
         }
+    }
+
+    fn family(&self, name: &str) -> Option<Face> {
+        if name.is_empty() {
+            return None;
+        }
+        let mut all = self.named.borrow_mut();
+        let i = all.iter().position(|f| f.0 == name).unwrap_or_else(|| {
+            let (mut i, mut found) = (0, BOOL(0));
+            if let Some(f) = &self.fonts {
+                let _ = unsafe { f.FindFamilyName(&HSTRING::from(name), &mut i, &mut found) };
+            }
+            if !found.as_bool() {
+                warn!("gfx", "a chosen font is not installed, using the standard one");
+            }
+            all.push((name.into(), found.as_bool().then(|| HSTRING::from(name))));
+            all.len() - 1
+        });
+        all[i].1.as_ref().map(|_| Face::Named(i as u16))
+    }
+
+    fn face(&self, f: Face) -> HSTRING {
+        match f {
+            Face::Named(i) => self.named.borrow().get(i as usize).and_then(|f| f.1.clone()).unwrap_or_else(|| self.faces[0].clone()),
+            Face::Text => self.faces[0].clone(),
+            Face::Display => self.faces[1].clone(),
+            Face::Mono => self.faces[2].clone(),
+        }
+    }
+
+    /// Names of all fonts with letters. Symbol fonts would turn every word into pictures.
+    fn list(&self) -> Vec<String> {
+        let Some(fonts) = &self.fonts else { return vec![] };
+        let read = |i: u32| -> Result<Option<String>> {
+            unsafe {
+                let f = fonts.GetFontFamily(i)?;
+                let font = f.GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL)?;
+                if font.IsSymbolFont().as_bool() || !font.HasCharacter('a' as u32)?.as_bool() || !font.HasCharacter('0' as u32)?.as_bool() {
+                    return Ok(None);
+                }
+                let names = f.GetFamilyNames()?;
+                let (mut at, mut found) = (0, BOOL(0));
+                names.FindLocaleName(windows::core::w!("en-us"), &mut at, &mut found)?;
+                let at = if found.as_bool() { at } else { 0 };
+                let mut b = vec![0u16; names.GetStringLength(at)? as usize + 1];
+                names.GetString(at, &mut b)?;
+                Ok(Some(String::from_utf16_lossy(&b[..b.len() - 1])))
+            }
+        };
+        let mut v: Vec<String> = (0..unsafe { fonts.GetFontFamilyCount() }).filter_map(|i| read(i).ok().flatten()).collect();
+        v.sort_by_key(|n| n.to_lowercase());
+        v.dedup();
+        info!("gfx", "{} fonts to choose from", v.len());
+        v
     }
 
     fn target_props(kind: D2D1_RENDER_TARGET_TYPE, alpha: D2D1_ALPHA_MODE) -> D2D1_RENDER_TARGET_PROPERTIES {
@@ -261,6 +320,9 @@ pub struct Pen {
     laid: HashMap<u64, Laid>,
     rain: Vec<Rain>,
     picture: Option<(usize, usize, ID2D1Bitmap)>,
+    /// The font that stands in for Face::Text, and how much smaller it is drawn so that labels
+    /// in a wide font still fit.
+    text: (String, Option<Face>, f32),
 }
 
 fn color(c: Color, a: f32) -> D2D1_COLOR_F {
@@ -282,7 +344,7 @@ impl Pen {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = rt.CreateSolidColorBrush(&color(WHITE, 1.0), None)?;
             let cur = Level { s: 1.0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, alpha: 1.0, clip: Clip::None };
-            Ok(Pen { g, rt, brush, cur, stack: vec![], base: 1.0, laid: HashMap::new(), rain: vec![], picture: None })
+            Ok(Pen { g, rt, brush, cur, stack: vec![], base: 1.0, laid: HashMap::new(), rain: vec![], picture: None, text: Default::default() })
         }
     }
 
@@ -330,7 +392,11 @@ impl Pen {
         }
     }
 
-    fn laid(&mut self, s: &str, f: Font) -> Option<&Laid> {
+    fn laid(&mut self, s: &str, mut f: Font) -> Option<&Laid> {
+        if let (Face::Text, Some(face)) = (f.face, self.text.1) {
+            f.face = face;
+            f.size *= self.text.2;
+        }
         let mut h = DefaultHasher::new();
         (s, f.face, f.size.to_bits(), f.weight).hash(&mut h);
         let key = h.finish();
@@ -338,7 +404,7 @@ impl Pen {
             if self.laid.len() > 900 {
                 self.laid.clear();
             }
-            match self.g.lay(s, &self.g.faces[f.face as usize], f.size, f.weight) {
+            match self.g.lay(s, &self.g.face(f.face), f.size, f.weight) {
                 Ok(l) => {
                     self.laid.insert(key, l);
                 }
@@ -534,6 +600,27 @@ impl Canvas for Pen {
             unsafe { self.rt.DrawGeometry(&g, self.ink(c, a), width, &self.g.round) }
         }
     }
+    fn fill(&mut self, p: &[(f32, f32)], c: Color, a: f32) {
+        if p.len() < 3 || a * self.cur.alpha <= 0.003 {
+            return;
+        }
+        let path = || -> Result<ID2D1PathGeometry> {
+            unsafe {
+                let g = self.g.d2d.CreatePathGeometry()?;
+                let k = g.Open()?;
+                k.BeginFigure(v(p[0].0, p[0].1), D2D1_FIGURE_BEGIN_FILLED);
+                for q in &p[1..] {
+                    k.AddLine(v(q.0, q.1));
+                }
+                k.EndFigure(D2D1_FIGURE_END_CLOSED);
+                k.Close()?;
+                Ok(g)
+            }
+        };
+        if let Ok(g) = path() {
+            unsafe { self.rt.FillGeometry(&g, self.ink(c, a), None) }
+        }
+    }
     fn eye(&mut self, x: f32, y: f32, zoom: f32, open: f32, pupil: (f32, f32), c: Color) {
         let Ok(g) = self.lids(open) else { return };
         self.push_look(x, y, zoom, 0.0, 1.0);
@@ -556,6 +643,22 @@ impl Canvas for Pen {
         self.pop();
     }
 
+    fn text_face(&mut self, name: &str) {
+        if self.text.0 == name {
+            return;
+        }
+        self.text = (name.into(), None, 1.0);
+        let Some(face) = self.g.family(name) else { return };
+        let mut wide = |face| self.measure("Keep me awake 0123456789 Screensaver options", Font::new(face, 100.0, 600));
+        let (usual, chosen) = (wide(Face::Text), wide(face));
+        self.text = (name.into(), Some(face), if chosen > 0.0 { (usual / chosen).min(1.0) } else { 1.0 });
+    }
+    fn family(&mut self, name: &str) -> Option<Face> {
+        self.g.family(name)
+    }
+    fn families(&mut self) -> Vec<String> {
+        self.g.families.get_or_init(|| self.g.list()).clone()
+    }
     fn measure(&mut self, s: &str, f: Font) -> f32 {
         if s.is_empty() {
             0.0
@@ -613,9 +716,9 @@ impl Canvas for Pen {
     }
 }
 
-/// Paints the soft shadow and amber glow around the island into a premultiplied buffer.
+/// Paints the soft shadow and coloured glow around the island into a premultiplied buffer.
 /// "m" is the margin around a w by h shape with corner radius r. All in pixels.
-pub fn shadow(px: &mut [u32], stride: usize, m: f32, (w, h): (f32, f32), r: f32, scale: f32, dark: f32, glow: f32) {
+pub fn shadow(px: &mut [u32], stride: usize, m: f32, (w, h): (f32, f32), r: f32, scale: f32, dark: f32, glow: f32, tint: Color) {
     let (tw, th) = ((w + 2.0 * m).ceil() as usize, (h + 2.0 * m).ceil() as usize);
     let drop = 6.0 * scale;
     let far = |x: f32, y: f32| {
@@ -644,7 +747,7 @@ pub fn shadow(px: &mut [u32], stride: usize, m: f32, (w, h): (f32, f32), r: f32,
             let b = dark * soft(far(fx, fy - drop), s1) * edge;
             let g = if amber > 0.0 { amber * soft(d, s2) * edge } else { 0.0 };
             let a = g + b * (1.0 - g);
-            *p = ((a * 255.0) as u32) << 24 | ((g * 255.0) as u32) << 16 | ((g * 180.0) as u32) << 8 | (g * 84.0) as u32;
+            *p = ((a * 255.0) as u32) << 24 | ((g * tint.0 * 255.0) as u32) << 16 | ((g * tint.1 * 255.0) as u32) << 8 | (g * tint.2 * 255.0) as u32;
         }
     }
 }

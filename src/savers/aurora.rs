@@ -26,7 +26,7 @@ pub struct Aurora {
     out: Vec<u32>,
 }
 
-fn hash(n: i32) -> f32 {
+pub(super) fn hash(n: i32) -> f32 {
     let mut x = (n as u32).wrapping_mul(0x9E37_79B1);
     x ^= x >> 15;
     x = x.wrapping_mul(0x85EB_CA77);
@@ -34,7 +34,7 @@ fn hash(n: i32) -> f32 {
     (x >> 8) as f32 / (1u32 << 24) as f32
 }
 
-fn noise(x: f32) -> f32 {
+pub(super) fn noise(x: f32) -> f32 {
     let i = x.floor();
     let f = x - i;
     let f = f * f * (3.0 - 2.0 * f);

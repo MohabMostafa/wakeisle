@@ -7,6 +7,7 @@ use windows::core::{w, BOOL, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows::Win32::Globalization::{GetDateFormatEx, ENUM_DATE_FORMATS_FLAGS};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::Registry::*;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
 use windows::Win32::System::Threading::GetCurrentProcessId;
@@ -15,7 +16,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINF
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::savers::Now;
+use crate::savers::{Battery, Now};
 use crate::{info, warn};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,12 +137,23 @@ pub fn reduced_motion() -> bool {
     !on.as_bool()
 }
 
+/// None on a desktop PC, or when Windows does not know.
+fn battery() -> Option<Battery> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s) }.ok()?;
+    // Flag 128 means there is no battery, 255 that nothing is known. Percent 255 is unknown too.
+    if s.BatteryFlag == 255 || s.BatteryFlag & 128 != 0 || s.BatteryLifePercent > 100 {
+        return None;
+    }
+    Some(Battery { percent: s.BatteryLifePercent, charging: s.BatteryFlag & 8 != 0 })
+}
+
 pub fn now() -> Now {
     unsafe {
         let t = GetLocalTime();
         let mut b = [0u16; 96];
         let n = GetDateFormatEx(PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("dddd d MMMM"), Some(&mut b), PCWSTR::null());
-        Now { h: t.wHour as u32, m: t.wMinute as u32, s: t.wSecond as u32, date: String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]) }
+        Now { h: t.wHour as u32, m: t.wMinute as u32, s: t.wSecond as u32, date: String::from_utf16_lossy(&b[..(n.max(1) - 1) as usize]), battery: battery() }
     }
 }
 
@@ -212,6 +224,16 @@ pub fn windows_version() -> String {
     const K: PCWSTR = w!(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion");
     let get = |n| reg_text(HKEY_LOCAL_MACHINE, K, n).unwrap_or_else(|| "?".into());
     format!("{} (build {})", get(w!("DisplayVersion")), get(w!("CurrentBuild")))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn battery_reading_makes_sense() {
+        let b = super::now().battery;
+        println!("battery: {b:?}");
+        assert!(b.is_none_or(|b| b.percent <= 100));
+    }
 }
 
 /// Brings one of our windows to the front even when Windows would rather only flash it.

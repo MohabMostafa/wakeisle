@@ -6,15 +6,39 @@ pub enum SaverKind {
     Matrix,
     Drift,
     Aurora,
+    Spring,
+    Summer,
+    Fall,
+    Winter,
+    LastLight,
+    Christmas,
 }
 
+pub const SAVERS: usize = 9;
+/// The first screensaver that is a scene. Scenes share the same three sliders.
+pub const SCENE: usize = SaverKind::Spring as usize;
+
 impl SaverKind {
-    pub const ALL: [SaverKind; 3] = [SaverKind::Matrix, SaverKind::Drift, SaverKind::Aurora];
+    pub const ALL: [SaverKind; SAVERS] = [
+        SaverKind::Matrix,
+        SaverKind::Drift,
+        SaverKind::Aurora,
+        SaverKind::Spring,
+        SaverKind::Summer,
+        SaverKind::Fall,
+        SaverKind::Winter,
+        SaverKind::LastLight,
+        SaverKind::Christmas,
+    ];
     pub fn name(self) -> &'static str {
-        ["Matrix", "Drift", "Aurora"][self as usize]
+        ["Matrix", "Drift", "Aurora", "Spring", "Summer", "Fall", "Winter", "Last Light", "Christmas"][self as usize]
     }
-    fn key(self) -> &'static str {
-        ["matrix", "drift", "aurora"][self as usize]
+    pub fn key(self) -> &'static str {
+        ["matrix", "drift", "aurora", "spring", "summer", "fall", "winter", "last_light", "christmas"][self as usize]
+    }
+    /// Which entry of "scenes" belongs to it.
+    pub fn scene(self) -> Option<usize> {
+        (self as usize).checked_sub(SCENE)
     }
 }
 
@@ -28,6 +52,28 @@ pub struct TextOpts {
     pub h24: bool,
     pub seconds: bool,
     pub date: bool,
+    /// Shown only on a PC that has a battery.
+    pub battery: bool,
+    /// Name of an installed font. Empty means the usual one.
+    pub font: String,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SceneOpts {
+    pub speed: f32,
+    pub amount: f32,
+    pub bright: f32,
+}
+
+/// The colour of the island's text, eye and glow unless the user picks another.
+pub const AMBER: u32 = 0xffb454;
+
+/// Lightens a colour until it can be read on the black island.
+pub fn readable(v: u32) -> u32 {
+    let ch = |s: u32| (v >> s & 255) as f32;
+    let lum = (ch(16) * 0.3 + ch(8) * 0.59 + ch(0) * 0.11) / 255.0;
+    let t = ((0.42 - lum) / (1.0 - lum).max(0.01)).clamp(0.0, 1.0);
+    [16, 8, 0].into_iter().fold(0, |o, s| o | ((ch(s) + (255.0 - ch(s)) * t).round() as u32) << s)
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -44,7 +90,11 @@ pub struct Config {
     /// Where the pill sits: which monitor, and how far across it (0 to 1).
     pub monitor: String,
     pub across: f32,
-    pub text: [TextOpts; 3],
+    /// Font of the island, and the colour of its text and glow.
+    pub font: String,
+    pub color: u32,
+    pub text: [TextOpts; SAVERS],
+    pub scenes: [SceneOpts; SAVERS - SCENE],
     pub matrix_color: usize,
     pub glyphs: usize,
     pub matrix_speed: f32,
@@ -59,7 +109,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        let text = |message: &str| TextOpts { message: message.into(), clock: true, h24: true, seconds: false, date: true };
+        let text = |message: &str| TextOpts { message: message.into(), clock: true, h24: true, seconds: false, date: true, battery: true, font: String::new() };
         Config {
             duration: 0,
             custom: 45,
@@ -70,7 +120,10 @@ impl Default for Config {
             verbose: false,
             monitor: String::new(),
             across: 0.5,
-            text: [text("Back in five minutes"), text(""), text("")],
+            font: String::new(),
+            color: AMBER,
+            text: std::array::from_fn(|i| text(if i == 0 { "Back in five minutes" } else { "" })),
+            scenes: [SceneOpts { speed: 0.5, amount: 0.5, bright: 0.75 }; SAVERS - SCENE],
             matrix_color: 0,
             glyphs: 0,
             matrix_speed: 0.5,
@@ -87,6 +140,10 @@ impl Default for Config {
 
 pub fn clean_message(s: &str) -> String {
     s.chars().map(|c| if c.is_control() { ' ' } else { c }).take(MAX_MESSAGE).collect()
+}
+
+fn clean_font(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(80).collect()
 }
 
 impl Config {
@@ -121,6 +178,8 @@ impl Config {
         put("detailed_log", self.verbose.to_string());
         put("monitor", self.monitor.clone());
         put("across", format!("{:.4}", self.across));
+        put("island.font", self.font.clone());
+        put("island.color", format!("{:06x}", self.color));
         for k in SaverKind::ALL {
             let (t, p) = (&self.text[k as usize], k.key());
             put(&format!("{p}.message"), t.message.clone());
@@ -128,6 +187,13 @@ impl Config {
             put(&format!("{p}.24_hour"), t.h24.to_string());
             put(&format!("{p}.seconds"), t.seconds.to_string());
             put(&format!("{p}.date"), t.date.to_string());
+            put(&format!("{p}.battery"), t.battery.to_string());
+            put(&format!("{p}.font"), t.font.clone());
+            if let Some(s) = k.scene().map(|i| &self.scenes[i]) {
+                put(&format!("{p}.speed"), format!("{:.2}", s.speed));
+                put(&format!("{p}.amount"), format!("{:.2}", s.amount));
+                put(&format!("{p}.brightness"), format!("{:.2}", s.bright));
+            }
         }
         put("matrix.color", self.matrix_color.to_string());
         put("matrix.glyphs", self.glyphs.to_string());
@@ -183,6 +249,8 @@ impl Config {
             "detailed_log" => self.verbose = v.parse().ok()?,
             "monitor" => self.monitor = v.chars().take(64).collect(),
             "across" => self.across = part(v, 0.0)?,
+            "island.font" => self.font = clean_font(v),
+            "island.color" => self.color = readable(u32::from_str_radix(v, 16).ok().filter(|c| *c <= 0xff_ffff)?),
             "matrix.color" => self.matrix_color = pick(v, 5)?,
             "matrix.glyphs" => self.glyphs = pick(v, 3)?,
             "matrix.speed" => self.matrix_speed = part(v, 0.05)?,
@@ -195,14 +263,25 @@ impl Config {
             "aurora.brightness" => self.aurora_bright = part(v, 0.05)?,
             _ => {
                 let (p, f) = k.split_once('.')?;
-                let i = SaverKind::ALL.into_iter().find(|s| s.key() == p)? as usize;
-                let t = &mut self.text[i];
+                let kind = SaverKind::ALL.into_iter().find(|s| s.key() == p)?;
+                if let ("speed" | "amount" | "brightness", Some(i)) = (f, kind.scene()) {
+                    let (n, s) = (part(v, 0.05)?, &mut self.scenes[i]);
+                    *match f {
+                        "speed" => &mut s.speed,
+                        "amount" => &mut s.amount,
+                        _ => &mut s.bright,
+                    } = n;
+                    return Some(());
+                }
+                let t = &mut self.text[kind as usize];
                 match f {
                     "message" => t.message = clean_message(v),
                     "clock" => t.clock = v.parse().ok()?,
                     "24_hour" => t.h24 = v.parse().ok()?,
                     "seconds" => t.seconds = v.parse().ok()?,
                     "date" => t.date = v.parse().ok()?,
+                    "battery" => t.battery = v.parse().ok()?,
+                    "font" => t.font = clean_font(v),
                     _ => return None,
                 }
             }
@@ -220,6 +299,12 @@ mod tests {
         c.text[1].message = "a = b # not a comment, سأعود".into();
         c.text[2].h24 = false;
         c.glyphs = 2;
+        c.font = "Comic Sans MS".into();
+        c.color = 0x7cc8ff;
+        c.text[7].font = "Georgia".into();
+        c.text[8].battery = false;
+        c.scenes[4].speed = 0.9;
+        c.scenes[5].amount = 0.25;
         let (d, bad) = Config::from_text(&c.to_text());
         assert_eq!(c, d);
         assert!(bad.is_empty());
@@ -229,6 +314,24 @@ mod tests {
         let (c, bad) = Config::from_text("idle = -9\nduration = banana\nmatrix.color = 99\nacross = NaN\nnonsense\nwhat.ever = 1\ndim = false");
         assert_eq!(c, Config { dim: false, ..Default::default() });
         assert_eq!(bad.len(), 6);
+    }
+    #[test]
+    fn settings_from_the_first_version_still_load() {
+        let (c, bad) = Config::from_text("screensaver = aurora\naurora.message = hi\naurora.speed = 0.70\ndrift.date = false");
+        assert!(bad.is_empty());
+        assert_eq!((c.saver, c.text[2].message.as_str(), c.aurora_speed, c.text[1].date), (SaverKind::Aurora, "hi", 0.7, false));
+        assert_eq!(c.color, AMBER);
+    }
+    #[test]
+    fn island_colours_can_always_be_read() {
+        for v in [0x000000, 0x0000ff, 0x202020, 0x7a0000] {
+            let c = readable(v);
+            let lum = (c >> 16) as f32 * 0.3 + (c >> 8 & 255) as f32 * 0.59 + (c & 255) as f32 * 0.11;
+            assert!(lum > 100.0, "{v:06x} became {c:06x}");
+            assert_eq!(readable(c), c);
+        }
+        assert_eq!(readable(AMBER), AMBER);
+        assert_eq!(Config::from_text("island.color = zebra").1.len(), 1);
     }
     #[test]
     fn messages_are_limited_and_single_line() {

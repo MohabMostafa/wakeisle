@@ -4,6 +4,20 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-23
+
+### Added
+
+- Six screensavers. Four follow the seasons: Spring (petals and butterflies), Summer (a sun crossing the sea, then fireflies), Fall (leaves on the wind) and Winter (snow and ice crystals). Last Light is the end of a world, on repeat: a black sun swallows the wreckage around it, collapses, and is born again somewhere else. Christmas is a tree of coloured lights turning in the snow.
+- On a laptop, every screensaver can show how full the battery is and whether it is charging. It is on by default, and **Battery** in the options of each screensaver turns it off. A PC without a battery does not show the option.
+- Fonts: choose any installed font for the island, and another one for each screensaver.
+- Island colour: pick one of seven colours, or any colour on a slider. The text, the eye, the buttons and the glow around the island all follow it.
+
+### Changed
+
+- The main page of the panel shows the nine screensavers in a grid.
+- The words on the small island use the island colour. Before, some of them were white.
+
 ## [0.0.1] - 2026-12-21
 
 First release, for Windows 10 and 11 (64-bit).
@@ -19,5 +33,6 @@ First release, for Windows 10 and 11 (64-bit).
 - Commands: `--start`, `--stop`, `--screensaver`, `--quit`, `--debug`.
 - A log file for finding problems, with a detailed mode in Settings.
 
-[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.0.1...HEAD
+[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/MohabMostafa/wakeisle/releases/tag/v0.0.1

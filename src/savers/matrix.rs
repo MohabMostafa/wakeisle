@@ -62,7 +62,7 @@ pub struct Matrix {
     out: Option<f64>,
     fresh: bool,
     at: (f32, f32),
-    shown: (String, String, String),
+    shown: [String; 4],
     lines: Vec<Line>,
     mid: f32,
     top: f32,
@@ -163,17 +163,18 @@ impl Matrix {
         if o.clock && !o.h24 {
             date = if date.is_empty() { k.now.half().into() } else { format!("{date}, {}", k.now.half()) };
         }
-        let next = (clock, date, o.message.trim().to_string());
-        if next == self.shown && !self.lines.is_empty() || next == self.shown && next.0.is_empty() && next.1.is_empty() && next.2.is_empty() {
+        let power = k.now.power(o).map_or(String::new(), |b| format!("{}% {}", b.percent, if b.charging { "charging" } else { "battery" }));
+        let next = [clock, date, o.message.trim().to_string(), power];
+        if next == self.shown && (!self.lines.is_empty() || next.iter().all(|s| s.is_empty())) {
             return;
         }
-        if (&self.shown.1, &self.shown.2) != (&next.1, &next.2) {
+        if self.shown[1..] != next[1..] {
             self.formed = k.t;
         }
         self.want.fill(false);
         self.hush.fill(1.0);
         let (nx, ny) = (self.nx as f32, self.ny as f32);
-        let (clock, date, message) = (&next.0, &next.1, &next.2);
+        let [clock, date, message, power] = &next;
         let full = self.place == Place::Full;
         let has = !clock.is_empty();
         let wide = clock.chars().map(|c| if c == ':' { 2 } else { 6 }).sum::<usize>().saturating_sub(1) as f32;
@@ -205,8 +206,8 @@ impl Matrix {
             rows.push(cur.into_iter().collect());
         }
         let mut lines: Vec<Line> = rows.into_iter().map(|text| Line { text, z, y: 0.0, soft: false }).collect();
-        if !date.is_empty() {
-            lines.push(Line { text: date.clone(), z: if full { 1.15 } else { 1.5 }, y: 0.0, soft: true });
+        for s in [date, power].into_iter().filter(|s| !s.is_empty()) {
+            lines.push(Line { text: s.clone(), z: if full { 1.15 } else { 1.5 }, y: 0.0, soft: true });
         }
         let mut high = 7.0 * s;
         let mut widest = wide * s;
@@ -404,6 +405,7 @@ impl Matrix {
         let gone = self.out.map(|o| (k.t - o) as f32);
         let age = (k.t - self.formed) as f32;
         let set: Vec<char> = GLYPHS[k.cfg.glyphs].chars().collect();
+        let chosen = c.family(&k.cfg.text[SaverKind::Matrix as usize].font);
         let mut b = [0u8; 4];
         for l in &self.lines {
             let z = l.z * self.cell;
@@ -418,11 +420,11 @@ impl Matrix {
                 let leave = gone.map_or(1.0, |g| (1.0 - g / 1.4).clamp(0.0, 1.0));
                 let a = leave * ((age - 0.5) / 1.2).clamp(0.0, 1.0) * (0.6 + 0.4 * glint(self.mid, row));
                 if a > 0.0 {
-                    c.text(&l.text, Font::new(Face::Text, z, weight), mid, y, Align::Center, color, a);
+                    c.text(&l.text, Font::new(chosen.unwrap_or(Face::Display), z, weight), mid, y, Align::Center, color, a);
                 }
                 continue;
             }
-            let f = Font::new(Face::Mono, z, weight);
+            let f = Font::new(chosen.unwrap_or(Face::Mono), z, weight);
             let x0 = mid - (n as f32 - 1.0) * step / 2.0;
             for (j, ch) in l.text.chars().enumerate() {
                 let lock = due(j, n, false);
@@ -462,7 +464,7 @@ mod tests {
     use crate::savers::Now;
 
     fn run(cfg: &Config, secs: f64, mut each: impl FnMut(f64, &Matrix, &Fake)) {
-        let now = Now { h: 14, m: 38, s: 0, date: "Monday 21 December".into() };
+        let now = Now { h: 14, m: 38, s: 0, date: "Monday 21 December".into(), battery: None };
         let mut m = Matrix::new(Place::Full, 11);
         let mut t = 100.0;
         while t < 100.0 + secs {

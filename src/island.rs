@@ -4,13 +4,14 @@
 
 use std::collections::HashMap;
 
-use crate::canvas::{Align, Canvas, Color, Font, BLACK, CAP};
-use crate::config::{Config, SaverKind};
+use crate::canvas::{Align, Canvas, Color, Face, Font, BLACK, CAP, WHITE};
+use crate::config::{readable, Config, SaverKind, AMBER, SAVERS};
 use crate::rng::Rng;
 use crate::savers::{Now, Place, Saver, Tick, DRIFT_COLORS, MATRIX_COLORS};
 use crate::spring::Spring;
 
-const AMBER: Color = Color::hex(0xffb454);
+/// Ready-made island colours, starting with the usual one. The hue slider reaches the rest.
+const COLORS: [u32; 7] = [AMBER, 0xf5f5f7, 0xff8f8f, 0xff9ddb, 0xc3a6ff, 0x7cc8ff, 0x7be3a0];
 const INK: Color = Color::hex(0xf5f5f7);
 const DIM: Color = Color::hex(0xa1a1a8);
 const SLEEPY: Color = Color::hex(0x98989f);
@@ -26,6 +27,9 @@ const INNER: f32 = PANEL - 2.0 * PAD;
 const RIGHT: f32 = PANEL - PAD;
 const ROW: f32 = 44.0;
 const TOP: f32 = 10.0;
+/// Height of one row of screensavers, and of one font in the list.
+const THUMB: f32 = 99.0;
+const LINE: f32 = 38.0;
 const NEVER: f64 = f64::INFINITY;
 
 const BODY: Font = Font::ui(13.0, 400);
@@ -39,6 +43,19 @@ pub enum View {
     Main,
     Options,
     Settings,
+    /// Choosing a font, for the screensaver or for the island.
+    Fonts(bool),
+}
+
+impl View {
+    fn index(self) -> usize {
+        match self {
+            View::Main => 0,
+            View::Options => 1,
+            View::Settings => 2,
+            View::Fonts(_) => 3,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,6 +73,7 @@ pub enum Flag {
     Clock,
     Seconds,
     Date,
+    Battery,
     Dim,
     Hide,
     Boot,
@@ -71,6 +89,7 @@ pub enum Pick {
     DriftColor,
     Palette,
     Idle,
+    Color,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -80,6 +99,10 @@ pub enum Slide {
     DriftBright,
     AuroraSpeed,
     AuroraBright,
+    SceneSpeed,
+    SceneAmount,
+    SceneBright,
+    Hue,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -99,6 +122,10 @@ pub enum Act {
     Flip(Flag),
     Choose(Pick, usize),
     Slide(Slide),
+    /// Opens the list of fonts, for the screensaver or for the island.
+    Fonts(bool),
+    /// Picks from that list. 0 is the usual font.
+    Font(usize),
     Logs,
     Quit,
 }
@@ -185,7 +212,7 @@ pub struct Island {
     dim: bool,
     tuck: bool,
     fades: [Fade; 6],
-    views: [f32; 3],
+    views: [f32; 4],
     ease: HashMap<u32, (f32, f32)>,
     widgets: Vec<Widget>,
     cursor: Option<(f32, f32)>,
@@ -203,7 +230,12 @@ pub struct Island {
     nudge_at: f64,
     nudge: (f32, f32),
     said: String,
-    thumbs: [Saver; 3],
+    thumbs: [Saver; SAVERS],
+    /// Installed fonts, read the first time the list is opened.
+    fonts: Vec<String>,
+    /// Bring the chosen font into view once the list is laid out.
+    find_font: bool,
+    hue: f32,
     preview: Option<Saver>,
     pictured: f64,
     rng: Rng,
@@ -222,6 +254,31 @@ pub fn span(min: i64) -> String {
     }
 }
 
+/// Where a colour sits on the hue slider (0.05 to 1).
+fn hue_of(v: u32) -> f32 {
+    let c = Color::hex(v);
+    let (hi, lo) = (c.0.max(c.1).max(c.2), c.0.min(c.1).min(c.2));
+    let d = (hi - lo).max(0.001);
+    let h = if hi == c.0 {
+        ((c.1 - c.2) / d).rem_euclid(6.0)
+    } else if hi == c.1 {
+        (c.2 - c.0) / d + 2.0
+    } else {
+        (c.0 - c.1) / d + 4.0
+    };
+    0.05 + 0.95 * h / 6.0
+}
+
+/// The clear, light colour at a place on the hue slider.
+fn hue_color(v: f32) -> u32 {
+    let h = (v - 0.05) / 0.95 * 6.0;
+    let ch = |n: f32| {
+        let k = (n + h).rem_euclid(6.0);
+        (255.0 * (1.0 - 0.62 * k.min(4.0 - k).clamp(0.0, 1.0))).round() as u32
+    };
+    readable(ch(5.0) << 16 | ch(3.0) << 8 | ch(1.0))
+}
+
 fn inside(r: &[f32; 4], p: (f32, f32)) -> bool {
     p.0 >= r[0] && p.0 < r[0] + r[2] && p.1 >= r[1] && p.1 < r[1] + r[3]
 }
@@ -229,6 +286,7 @@ fn inside(r: &[f32; 4], p: (f32, f32)) -> bool {
 impl Island {
     pub fn new(cfg: Config, boot: bool, calm: bool, seed: u64) -> Self {
         let mut rng = Rng::new(seed);
+        let hue = hue_of(cfg.color);
         let thumbs = SaverKind::ALL.map(|k| Saver::new(k, Place::Thumb, rng.next() as u64));
         Island {
             cfg,
@@ -267,7 +325,7 @@ impl Island {
             dim: false,
             tuck: false,
             fades: [Fade { a: 0.0, wait: 0.09 }; 6],
-            views: [0.0; 3],
+            views: [0.0; 4],
             ease: HashMap::new(),
             widgets: vec![],
             cursor: None,
@@ -286,6 +344,9 @@ impl Island {
             nudge: (0.0, 0.0),
             said: String::new(),
             thumbs,
+            fonts: vec![],
+            find_font: false,
+            hue,
             preview: None,
             pictured: 0.0,
             rng,
@@ -308,6 +369,19 @@ impl Island {
             p.from = cx;
         }
         self.dirty = true;
+    }
+
+    /// The colour the user chose for the island's text, eye and glow.
+    pub fn accent(&self) -> Color {
+        Color::hex(self.cfg.color)
+    }
+
+    fn font_name(&mut self, saver: bool) -> &mut String {
+        if saver {
+            &mut self.cfg.words_mut().font
+        } else {
+            &mut self.cfg.font
+        }
     }
 
     fn mode(&self) -> Mode {
@@ -455,7 +529,21 @@ impl Island {
             Act::Open => self.open_panel(self.keys),
             Act::Settings => self.show(View::Settings),
             Act::Options => self.show(View::Options),
-            Act::Back => self.show(View::Main),
+            Act::Back => self.show(match self.view {
+                View::Fonts(true) => View::Options,
+                View::Fonts(false) => View::Settings,
+                _ => View::Main,
+            }),
+            Act::Fonts(saver) => {
+                self.show(View::Fonts(saver));
+                self.find_font = true;
+            }
+            Act::Font(i) => {
+                let name = if i == 0 { String::new() } else { self.fonts.get(i - 1).cloned().unwrap_or_default() };
+                if let View::Fonts(saver) = self.view {
+                    *self.font_name(saver) = name;
+                }
+            }
             Act::Duration(d) => {
                 self.cfg.duration = d;
                 self.retime();
@@ -476,6 +564,7 @@ impl Island {
                     Flag::Clock => self.cfg.words_mut().clock = v,
                     Flag::Seconds => self.cfg.words_mut().seconds = v,
                     Flag::Date => self.cfg.words_mut().date = v,
+                    Flag::Battery => self.cfg.words_mut().battery = v,
                     Flag::Dim => self.cfg.dim = v,
                     Flag::Hide => self.cfg.hide = v,
                     Flag::Verbose => {
@@ -496,6 +585,10 @@ impl Island {
                 Pick::DriftColor => self.cfg.drift_color = i,
                 Pick::Palette => self.cfg.palette = i,
                 Pick::Idle => self.cfg.idle = IDLE_CHOICES[i],
+                Pick::Color => {
+                    self.cfg.color = COLORS[i];
+                    self.hue = hue_of(COLORS[i]);
+                }
             },
             Act::Logs => self.fx.push(Fx::Logs),
             Act::Quit => self.fx.push(Fx::Quit),
@@ -504,7 +597,18 @@ impl Island {
         if save
             && !matches!(
                 a,
-                Act::Start | Act::Stop | Act::Open | Act::Settings | Act::Options | Act::Back | Act::SaverNow | Act::Message | Act::Logs | Act::Quit | Act::Flip(Flag::Boot)
+                Act::Start
+                    | Act::Stop
+                    | Act::Open
+                    | Act::Settings
+                    | Act::Options
+                    | Act::Back
+                    | Act::Fonts(_)
+                    | Act::SaverNow
+                    | Act::Message
+                    | Act::Logs
+                    | Act::Quit
+                    | Act::Flip(Flag::Boot)
             )
         {
             self.fx.push(Fx::Save);
@@ -517,6 +621,7 @@ impl Island {
             Flag::Clock => self.cfg.words().clock,
             Flag::Seconds => self.cfg.words().seconds,
             Flag::Date => self.cfg.words().date,
+            Flag::Battery => self.cfg.words().battery,
             Flag::Dim => self.cfg.dim,
             Flag::Hide => self.cfg.hide,
             Flag::Boot => self.boot,
@@ -525,12 +630,24 @@ impl Island {
     }
 
     fn slider(&mut self, s: Slide) -> &mut f32 {
+        let scene = self.cfg.saver.scene().unwrap_or(0);
         match s {
+            Slide::SceneSpeed => &mut self.cfg.scenes[scene].speed,
+            Slide::SceneAmount => &mut self.cfg.scenes[scene].amount,
+            Slide::SceneBright => &mut self.cfg.scenes[scene].bright,
+            Slide::Hue => &mut self.hue,
             Slide::MatrixSpeed => &mut self.cfg.matrix_speed,
             Slide::Density => &mut self.cfg.density,
             Slide::DriftBright => &mut self.cfg.drift_bright,
             Slide::AuroraSpeed => &mut self.cfg.aurora_speed,
             Slide::AuroraBright => &mut self.cfg.aurora_bright,
+        }
+    }
+
+    fn slide(&mut self, s: Slide, v: f32) {
+        *self.slider(s) = v.clamp(0.05, 1.0);
+        if s == Slide::Hue {
+            self.cfg.color = hue_color(self.hue);
         }
     }
 
@@ -563,7 +680,7 @@ impl Island {
             }
         }
         if let Some((s, r)) = slid {
-            *self.slider(s) = 0.05 + 0.95 * ((p.0 - r[0]) / r[2]).clamp(0.0, 1.0);
+            self.slide(s, 0.05 + 0.95 * ((p.0 - r[0]) / r[2]).clamp(0.0, 1.0));
         }
         if let Some(mut c) = drag {
             if (c - self.room.0 / 2.0).abs() < 28.0 {
@@ -618,7 +735,9 @@ impl Island {
     }
 
     pub fn wheel(&mut self, notches: f32) {
-        let s = (self.scroll - notches * 60.0).clamp(0.0, self.scroll_max);
+        // The list of fonts is long.
+        let step = if matches!(self.view, View::Fonts(_)) { 160.0 } else { 60.0 };
+        let s = (self.scroll - notches * step).clamp(0.0, self.scroll_max);
         if s != self.scroll {
             self.scroll = s;
             self.editing = false;
@@ -636,14 +755,20 @@ impl Island {
         let n = self.widgets.len();
         let step = |f: Option<usize>, d: i32| (n > 0).then(|| f.map_or(if d > 0 { 0 } else { n - 1 }, |i| (i as i32 + d).rem_euclid(n as i32) as usize));
         let cur = self.focus.and_then(|i| self.widgets.get(i)).map(|w| w.act);
+        // The control that led to this page.
+        let back = match self.view {
+            View::Settings => Act::Settings,
+            View::Fonts(saver) => Act::Fonts(saver),
+            _ => Act::Options,
+        };
         match k {
             Key::Next => self.focus = step(self.focus, 1),
             Key::Back => self.focus = step(self.focus, -1),
             Key::Left | Key::Right => {
                 let d = if k == Key::Right { 1 } else { -1 };
                 if let Some(Act::Slide(s)) = cur {
-                    let v = self.slider(s);
-                    *v = (*v + 0.05 * d as f32).clamp(0.05, 1.0);
+                    let v = *self.slider(s) + 0.05 * d as f32;
+                    self.slide(s, v);
                     self.fx.push(Fx::Save);
                 } else {
                     self.focus = step(self.focus, d);
@@ -655,8 +780,8 @@ impl Island {
                     self.want_focus = match a {
                         Act::Start => Some(Act::Stop),
                         Act::Stop => Some(Act::Start),
-                        Act::Settings | Act::Options => Some(Act::Back),
-                        Act::Back => Some(Act::Options),
+                        Act::Settings | Act::Options | Act::Fonts(_) => Some(Act::Back),
+                        Act::Back => Some(back),
                         _ => None,
                     };
                 }
@@ -666,7 +791,7 @@ impl Island {
                     self.close_panel();
                 } else {
                     self.act(Act::Back);
-                    self.want_focus = Some(Act::Options);
+                    self.want_focus = Some(back);
                 }
             }
         }
@@ -804,7 +929,7 @@ impl Island {
             }
         }
         for (i, v) in self.views.iter_mut().enumerate() {
-            let to = (i == self.view as usize) as u8 as f32;
+            let to = (i == self.view.index()) as u8 as f32;
             if *v != to {
                 *v = if calm {
                     to
@@ -832,15 +957,16 @@ impl Island {
 
     fn panel_height(&self, v: View) -> f32 {
         match v {
-            View::Main => 382.0 + if self.cfg.duration < 0 { 40.0 } else { 0.0 } + if self.warns() { 22.0 } else { 0.0 },
+            View::Main => 382.0 + 2.0 * THUMB + if self.cfg.duration < 0 { 40.0 } else { 0.0 } + if self.warns() { 22.0 } else { 0.0 },
             View::Options => {
                 let rows = match self.cfg.saver {
-                    SaverKind::Matrix => 9.0,
-                    _ => 8.0,
-                };
+                    SaverKind::Matrix => 10.0,
+                    _ => 9.0,
+                } + self.now.battery.is_some() as u8 as f32;
                 232.0 + rows * ROW + PAD + if self.blank() { 32.0 } else { 0.0 }
             }
-            View::Settings => 66.0 + 5.0 * ROW + 14.0 + 36.0 + 34.0 + 10.0,
+            View::Settings => 66.0 + 8.0 * ROW + 14.0 + 36.0 + 34.0 + 10.0,
+            View::Fonts(_) => 66.0 + (self.fonts.len() + 1) as f32 * LINE + PAD,
         }
     }
 
@@ -851,7 +977,7 @@ impl Island {
     /// Drift with nothing to show.
     fn blank(&self) -> bool {
         let o = self.cfg.words();
-        self.cfg.saver == SaverKind::Drift && !o.clock && !o.date && o.message.trim().is_empty()
+        self.cfg.saver == SaverKind::Drift && !o.clock && !o.date && o.message.trim().is_empty() && self.now.power(o).is_none()
     }
 
     fn steady(s: &str) -> String {
@@ -862,6 +988,10 @@ impl Island {
     pub fn retarget(&mut self, c: &mut dyn Canvas) {
         self.dirty = false;
         self.redraw = true;
+        c.text_face(&self.cfg.font);
+        if self.fonts.is_empty() && matches!(self.view, View::Fonts(_)) {
+            self.fonts = c.families();
+        }
         let m = self.mode();
         let (mut w, mut h) = match m {
             Mode::RestOff => (58.0, 30.0),
@@ -873,6 +1003,11 @@ impl Island {
                 let full = self.panel_height(self.view);
                 let h = full.min(self.room.1 - 2.0 * TOP);
                 self.scroll_max = full - h;
+                if let (View::Fonts(saver), true) = (self.view, std::mem::take(&mut self.find_font)) {
+                    let name = self.font_name(saver).clone();
+                    let at = self.fonts.iter().position(|f| *f == name).map_or(0, |i| i + 1);
+                    self.scroll = 66.0 + at as f32 * LINE - h / 2.0;
+                }
                 self.scroll = self.scroll.clamp(0.0, self.scroll_max);
                 (PANEL, h)
             }
@@ -913,7 +1048,8 @@ impl Island {
         if self.open_eye_at == NEVER {
             self.lid.to = self.on as u8 as f32;
         }
-        self.glow.to = if self.on { 0.5 } else { 0.0 };
+        // While choosing a colour the glow shows it, even when switched off.
+        self.glow.to = if self.on || self.open && self.view == View::Settings { 0.5 } else { 0.0 };
         if !self.hover && !self.open {
             self.px.to = 0.0;
             self.py.to = 0.0;
@@ -922,6 +1058,8 @@ impl Island {
 
     pub fn draw(&mut self, c: &mut dyn Canvas) {
         self.redraw = false;
+        c.text_face(&self.cfg.font);
+        let accent = self.accent();
         self.widgets.clear();
         self.field = None;
         let (w, h) = (self.w.x.max(20.0), self.h.x.max(4.0));
@@ -945,7 +1083,7 @@ impl Island {
         }
         let open = self.lid.x.clamp(0.0, 1.08);
         if self.es.x > 0.02 {
-            c.eye(self.ex.x, self.ey.x, self.es.x, open, (self.px.x, self.py.x), SLEEPY.mix(AMBER, open.min(1.0)));
+            c.eye(self.ex.x, self.ey.x, self.es.x, open, (self.px.x, self.py.x), SLEEPY.mix(accent, open.min(1.0)));
         }
         if let Some(a) = self.want_focus {
             if let Some(i) = self.widgets.iter().position(|w| w.act == a) {
@@ -955,7 +1093,7 @@ impl Island {
         }
         if let (true, Some(f)) = (self.keys, self.focus.and_then(|i| self.widgets.get(i))) {
             let r = f.rect;
-            c.round_line(r[0] - 3.0, r[1] - 3.0, r[2] + 6.0, r[3] + 6.0, (r[3] / 2.0 + 3.0).min(17.0), 2.0, AMBER, 1.0);
+            c.round_line(r[0] - 3.0, r[1] - 3.0, r[2] + 6.0, r[3] + 6.0, (r[3] / 2.0 + 3.0).min(17.0), 2.0, accent, 1.0);
         }
         c.pop();
         if self.open {
@@ -979,11 +1117,12 @@ impl Island {
 
     fn draw_pill(&mut self, c: &mut dyn Canvas, m: Mode, rec: bool) {
         self.org = (0.0, 0.0);
+        let accent = self.accent();
         let base = |cy: f32, f: Font| cy + f.size * CAP / 2.0;
         match m {
             Mode::RestOff | Mode::RestOn => {
                 if m == Mode::RestOn {
-                    c.text(&self.mini(), MINI, 37.0, base(15.0, MINI), Align::Left, AMBER, 1.0);
+                    c.text(&self.mini(), MINI, 37.0, base(15.0, MINI), Align::Left, accent, 1.0);
                 }
                 let (w, h) = (self.w.to, self.h.to);
                 self.add(rec, [0.0, 0.0, w, h], Act::Open);
@@ -991,13 +1130,13 @@ impl Island {
             Mode::HoverOff => {
                 let tw = c.measure("Keep me awake", PILL);
                 let hot = self.add(rec, [0.0, 0.0, 47.0 + tw + 12.0, 44.0], Act::Start);
-                c.text("Keep me awake", PILL, 47.0, base(22.0, PILL), Align::Left, if hot { AMBER } else { INK }, 1.0);
+                c.text("Keep me awake", PILL, 47.0, base(22.0, PILL), Align::Left, if hot { accent.mix(WHITE, 0.45) } else { accent }, 1.0);
                 self.round_icon(c, rec, 47.0 + tw + 12.0, 7.0, Icon::Down, Act::Open);
             }
             Mode::HoverOn => {
                 let s = hms(self.seconds());
                 let tw = c.measure(&Self::steady(&s), PILL);
-                c.text(&s, PILL, 47.0, base(22.0, PILL), Align::Left, AMBER, 1.0);
+                c.text(&s, PILL, 47.0, base(22.0, PILL), Align::Left, accent, 1.0);
                 let bw = c.measure("Stop", BOLD) + 28.0;
                 let x = 47.0 + tw + 14.0;
                 self.button(c, rec, [x, 7.0, bw, 30.0], "Stop", BOLD, WELL2, LIT, INK, Act::Stop);
@@ -1005,7 +1144,7 @@ impl Island {
             }
             Mode::Moment => {
                 let s = self.moment.map_or("", |m| m.0);
-                c.label(s, PILL, 88.0, 67.0, INK, 1.0);
+                c.label(s, PILL, 88.0, 67.0, accent, 1.0);
             }
             Mode::Panel => {}
         }
@@ -1088,8 +1227,8 @@ impl Island {
         let (x, y) = (RIGHT - 42.0, y + (ROW - 25.0) / 2.0);
         self.add(rec, [x, y, 42.0, 25.0], Act::Flip(f));
         // Each screensaver has its own switches, so they must not animate into each other.
-        let k = self.glide(100 + f as u32 * 4 + self.cfg.saver as u32, on as u8 as f32);
-        c.round(x, y, 42.0, 25.0, 12.5, LIT.mix(AMBER, k), 1.0);
+        let k = self.glide(1000 + f as u32 * 16 + self.cfg.saver as u32, on as u8 as f32);
+        c.round(x, y, 42.0, 25.0, 12.5, LIT.mix(self.accent(), k), 1.0);
         c.round(x + 3.0 + 17.0 * k, y + 3.0, 19.0, 19.0, 9.5, Color(1.0, 1.0, 1.0), 1.0);
     }
 
@@ -1099,8 +1238,17 @@ impl Island {
         // The knob stays inside the track, so the usable width is a little shorter.
         self.add(rec, [x + 9.0, cy - 13.0, w - 18.0, 26.0], Act::Slide(s));
         let k = x + 9.0 + v * (w - 18.0);
-        c.round(x, cy - 2.0, w, 4.0, 2.0, LIT, 1.0);
-        c.round(x, cy - 2.0, k - x, 4.0, 2.0, AMBER, 1.0);
+        if s == Slide::Hue {
+            // Every colour in turn, so the knob points at the one it gives.
+            let n = 34;
+            for i in 0..n {
+                let q = i as f32 / (n - 1) as f32;
+                c.round(x + (w - 5.0) * q, cy - 2.5, 5.0, 5.0, 2.5, Color::hex(hue_color(0.05 + 0.95 * q)), 1.0);
+            }
+        } else {
+            c.round(x, cy - 2.0, w, 4.0, 2.0, LIT, 1.0);
+            c.round(x, cy - 2.0, k - x, 4.0, 2.0, self.accent(), 1.0);
+        }
         c.round(k - 9.0, cy - 9.0, 18.0, 18.0, 9.0, Color(1.0, 1.0, 1.0), 1.0);
     }
 
@@ -1120,8 +1268,9 @@ impl Island {
     fn draw_panel(&mut self, c: &mut dyn Canvas, rec: bool, w: f32, h: f32) {
         // The panel keeps its full width while the island is still growing around it.
         let left = (w - PANEL) / 2.0;
-        for v in [View::Main, View::Options, View::Settings] {
-            let a = self.views[v as usize];
+        let fonts = View::Fonts(!matches!(self.view, View::Fonts(false)));
+        for v in [View::Main, View::Options, View::Settings, fonts] {
+            let a = self.views[v.index()];
             let rec = rec && v == self.view;
             if a <= 0.0 && !rec {
                 continue;
@@ -1134,12 +1283,13 @@ impl Island {
                 View::Main => self.draw_main(c, rec),
                 View::Options => self.draw_options(c, rec),
                 View::Settings => self.draw_settings(c, rec),
+                View::Fonts(saver) => self.draw_fonts(c, rec, saver, h),
             }
             c.pop();
         }
         if self.scroll_max > 1.0 && self.open {
             let full = h + self.scroll_max;
-            let bar = (h - 40.0) * h / full;
+            let bar = ((h - 40.0) * h / full).max(24.0);
             c.round(w - 7.0, 20.0 + (h - 40.0 - bar) * self.scroll / self.scroll_max, 3.0, bar, 1.5, LIT, 1.0);
         }
         self.org = (0.0, 0.0);
@@ -1176,7 +1326,7 @@ impl Island {
         if self.on {
             self.button(c, rec, [PAD, y, INNER, 46.0], "Stop", big, WELL2, LIT, INK, Act::Stop);
         } else {
-            self.button(c, rec, [PAD, y, INNER, 46.0], "Keep me awake", big, AMBER, Color::hex(0xffc173), ON_AMBER, Act::Start);
+            self.button(c, rec, [PAD, y, INNER, 46.0], "Keep me awake", big, self.accent(), self.accent().mix(WHITE, 0.2), ON_AMBER, Act::Start);
         }
         if self.warns() {
             c.label("A policy on this PC may still lock your screen", SMALL, PANEL / 2.0, y + 62.0, DIM, 1.0);
@@ -1189,20 +1339,21 @@ impl Island {
         y += 27.0;
         let (t, dt) = self.tick_for();
         for k in SaverKind::ALL {
-            let x = PAD + k as usize as f32 * 118.0;
+            let x = PAD + (k as usize % 3) as f32 * 118.0;
+            let y = y + (k as usize / 3) as f32 * THUMB;
             let over = self.add(rec, [x, y, 108.0, 91.0], Act::Saver(k));
             c.push(x, y, 108.0, 66.0, 12.0);
             self.thumbs[k as usize].frame(c, &Tick { cfg: &self.cfg, now: &self.now, t, dt, calm: self.calm });
             c.pop();
             let sel = self.cfg.saver == k;
             if sel {
-                c.round_line(x - 3.0, y - 3.0, 114.0, 72.0, 15.0, 2.0, AMBER, 1.0);
+                c.round_line(x - 3.0, y - 3.0, 114.0, 72.0, 15.0, 2.0, self.accent(), 1.0);
             } else {
                 c.round_line(x + 0.5, y + 0.5, 107.0, 65.0, 11.5, 1.0, if over { DIM } else { EDGE }, 1.0);
             }
             c.label(k.name(), Font::ui(13.0, 500), x + 54.0, y + 82.0, if sel || over { INK } else { DIM }, 1.0);
         }
-        y += 105.0;
+        y += 105.0 + 2.0 * THUMB;
         let name = format!("{} options", self.cfg.saver.name());
         self.button(c, rec, [PAD, y, 167.0, 36.0], &name, BOLD, WELL, WELL2, INK, Act::Options);
         self.button(c, rec, [PAD + 177.0, y, 167.0, 36.0], "Start now", BOLD, WELL, WELL2, INK, Act::SaverNow);
@@ -1225,7 +1376,7 @@ impl Island {
         c.round_line(PAD + 0.5, 66.5, INNER - 1.0, 157.0, 15.5, 1.0, EDGE, 1.0);
         let mut y = 232.0;
         if self.blank() {
-            c.text("Nothing is turned on, so the screen will stay black.", BODY, PAD, y + 20.0, Align::Left, AMBER, 1.0);
+            c.text("Nothing is turned on, so the screen will stay black.", BODY, PAD, y + 20.0, Align::Left, self.accent(), 1.0);
             y += 32.0;
         }
 
@@ -1251,7 +1402,7 @@ impl Island {
 
         // Hours and seconds mean nothing without a clock.
         let clock = self.cfg.words().clock;
-        let id = 20 + kind as u32 * 10;
+        let id = 200 + kind as u32 * 2;
         c.push_look(0.0, 0.0, 1.0, 0.0, if clock { 1.0 } else { 0.38 });
         self.row(c, y, "Hours", "", false);
         let sel = !self.cfg.words().h24 as usize;
@@ -1263,6 +1414,15 @@ impl Island {
         y += ROW;
         self.row(c, y, "Date", "", false);
         self.switch(c, rec, y, Flag::Date);
+        y += ROW;
+        if self.now.battery.is_some() {
+            self.row(c, y, "Battery", "", false);
+            self.switch(c, rec, y, Flag::Battery);
+            y += ROW;
+        }
+        let note = if kind == SaverKind::Matrix { "For the message and date" } else { "" };
+        self.row(c, y, "Font", note, false);
+        self.font_button(c, rec, y, true);
         y += ROW;
 
         match kind {
@@ -1299,7 +1459,67 @@ impl Island {
                 self.row(c, y, "Brightness", "", false);
                 self.track(c, rec, y, Slide::AuroraBright);
             }
+            _ => {
+                let amount = match kind {
+                    SaverKind::Spring => "Petals",
+                    SaverKind::Summer => "Gulls and fireflies",
+                    SaverKind::Fall => "Leaves",
+                    SaverKind::LastLight => "Wreckage",
+                    _ => "Snow",
+                };
+                for (name, s) in [("Speed", Slide::SceneSpeed), (amount, Slide::SceneAmount), ("Brightness", Slide::SceneBright)] {
+                    self.row(c, y, name, "", false);
+                    self.track(c, rec, y, s);
+                    y += ROW;
+                }
+            }
         }
+    }
+
+    /// Shows the font in use, in that font, and opens the list.
+    fn font_button(&mut self, c: &mut dyn Canvas, rec: bool, y: f32, saver: bool) {
+        let name = self.font_name(saver).clone();
+        let face = c.family(&name);
+        // A font that was removed from the PC falls back to the usual one.
+        let label = if face.is_some() { name.as_str() } else { "Standard" };
+        let r = [RIGHT - 190.0, y + 6.0, 190.0, 32.0];
+        let over = self.add(rec, r, Act::Fonts(saver));
+        c.round(r[0], r[1], r[2], r[3], 9.0, if over { WELL2 } else { WELL }, 1.0);
+        c.push(r[0] + 10.0, r[1], r[2] - 36.0, r[3], 0.0);
+        c.text(label, Font::new(face.unwrap_or(Face::Text), 13.0, 400), 1.0, 16.0 + 4.55, Align::Left, INK, 1.0);
+        c.pop();
+        let (x, cy) = (RIGHT - 16.0, r[1] + 16.0);
+        c.line(&[(x - 2.0, cy - 4.0), (x + 2.0, cy), (x - 2.0, cy + 4.0)], 1.6, DIM, 1.0);
+    }
+
+    /// Every installed font, each written in itself. Only the visible ones are drawn.
+    fn draw_fonts(&mut self, c: &mut dyn Canvas, rec: bool, saver: bool, h: f32) {
+        let title = if saver { format!("{} font", self.cfg.saver.name()) } else { "Island font".into() };
+        self.head(c, rec, &title);
+        let chosen = self.font_name(saver).clone();
+        let fonts = std::mem::take(&mut self.fonts);
+        let sel = fonts.iter().position(|f| *f == chosen).map_or(0, |i| i + 1);
+        let accent = self.accent();
+        for i in 0..=fonts.len() {
+            let y = 66.0 + i as f32 * LINE;
+            let over = self.add(rec, [PAD, y, INNER, LINE - 2.0], Act::Font(i));
+            let at = y + self.org.1;
+            if at < -LINE || at > h {
+                continue;
+            }
+            if over || i == sel {
+                c.round(PAD, y, INNER, LINE - 2.0, 10.0, if over { WELL2 } else { WELL }, 1.0);
+            }
+            let (name, face) = if i == 0 { ("Standard", Face::Display) } else { (fonts[i - 1].as_str(), c.family(&fonts[i - 1]).unwrap_or(Face::Text)) };
+            c.push(PAD + 12.0, y, INNER - 52.0, LINE - 2.0, 0.0);
+            c.text(name, Font::new(face, 15.0, 400), 1.0, 23.2, Align::Left, if i == sel { accent } else { INK }, 1.0);
+            c.pop();
+            if i == sel {
+                let (x, cy) = (RIGHT - 24.0, y + 18.0);
+                c.line(&[(x - 5.0, cy), (x - 1.5, cy + 3.8), (x + 6.0, cy - 4.5)], 2.0, accent, 1.0);
+            }
+        }
+        self.fonts = fonts;
     }
 
     fn draw_settings(&mut self, c: &mut dyn Canvas, rec: bool) {
@@ -1308,6 +1528,16 @@ impl Island {
         self.row(c, y, "Screensaver after", "", true);
         let sel = IDLE_CHOICES.iter().position(|i| *i == self.cfg.idle).unwrap_or(1);
         self.segments(c, rec, 72, RIGHT, y + 4.0, 0.0, &["1 min", "5", "10", "30", "Never"], sel, |i| Act::Choose(Pick::Idle, i));
+        y += ROW;
+        self.row(c, y, "Island font", "", false);
+        self.font_button(c, rec, y, false);
+        y += ROW;
+        self.row(c, y, "Colour", "", false);
+        let sel = COLORS.iter().position(|v| *v == self.cfg.color).unwrap_or(COLORS.len());
+        self.dots(c, rec, y, &COLORS, sel, Pick::Color);
+        y += ROW;
+        self.row(c, y, "Any colour", "", false);
+        self.track(c, rec, y, Slide::Hue);
         for (f, name, note) in [
             (Flag::Dim, "Dim when still", "Protects OLED screens"),
             (Flag::Hide, "Hide when still", "Touch the top edge to bring it back"),
@@ -1348,6 +1578,7 @@ pub enum Key {
 mod tests {
     use super::*;
     use crate::canvas::fake::Fake;
+    use crate::savers::Battery;
 
     struct Rig {
         i: Island,
@@ -1356,7 +1587,7 @@ mod tests {
     impl Rig {
         fn new() -> Self {
             let mut i = Island::new(Config::default(), false, false, 4);
-            i.now = Now { h: 9, m: 41, s: 0, date: "Monday 21 December".into() };
+            i.now = Now { h: 9, m: 41, s: 0, date: "Monday 21 December".into(), battery: Some(Battery { percent: 82, charging: false }) };
             i.set_room(1280.0, 672.0);
             let mut r = Rig { i, c: Fake::new(1280.0, 672.0) };
             r.run(1.0);
@@ -1441,6 +1672,7 @@ mod tests {
         for saver in SaverKind::ALL {
             for page in [Act::Settings, Act::Options] {
                 let mut r = Rig::new();
+                r.i.set_room(1280.0, 1000.0);
                 r.i.cfg.saver = saver;
                 r.i.cfg.duration = -1;
                 r.hover();
@@ -1453,11 +1685,77 @@ mod tests {
                     assert!(w.rect[1] + w.rect[3] <= r.i.h.to - 8.0, "{w:?} is below the edge {}", r.i.h.to);
                 }
                 for a in all {
-                    if !matches!(a, Act::Back | Act::Choose(Pick::Hours, _) | Act::Flip(Flag::Seconds)) {
+                    if !matches!(a, Act::Back | Act::Fonts(_) | Act::Choose(Pick::Hours, _) | Act::Flip(Flag::Seconds)) {
                         r.click(a);
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn fonts_are_chosen_from_a_list() {
+        let mut r = Rig::new();
+        r.hover();
+        r.click(Act::Open);
+        r.click(Act::Settings);
+        r.click(Act::Fonts(false));
+        r.click(Act::Font(3));
+        assert_eq!(r.i.cfg.font, "Font 02");
+        r.click(Act::Back);
+        assert_eq!(r.i.view, View::Settings);
+        r.click(Act::Back);
+        r.click(Act::Options);
+        r.fx();
+        r.click(Act::Fonts(true));
+        r.i.wheel(-7.0);
+        r.run(0.1);
+        assert!(r.i.scroll > 500.0);
+        r.click(Act::Font(31));
+        assert_eq!((r.i.cfg.words().font.as_str(), r.i.cfg.font.as_str()), ("Georgia", "Font 02"));
+        assert_eq!(r.fx(), [Fx::Save]);
+        r.click(Act::Back);
+        assert_eq!(r.i.view, View::Options);
+        // Opening the list again shows the chosen font.
+        r.click(Act::Fonts(true));
+        let y = r.find(Act::Font(31)).1;
+        assert!(y > 0.0 && y < r.i.h.to, "the chosen font is out of view at {y}");
+        r.i.act(Act::Font(0));
+        assert_eq!(r.i.cfg.words().font, "");
+    }
+
+    #[test]
+    fn island_colour_follows_dots_and_slider() {
+        let mut r = Rig::new();
+        r.hover();
+        r.click(Act::Open);
+        r.click(Act::Settings);
+        assert_eq!(r.i.glow.to, 0.5, "the glow should show the colour being chosen");
+        r.click(Act::Choose(Pick::Color, 5));
+        assert_eq!(r.i.cfg.color, COLORS[5]);
+        r.click(Act::Slide(Slide::Hue));
+        // The middle of the hue slider is cyan.
+        let c = r.i.accent();
+        assert!(c.0 < c.1 && (c.1 - c.2).abs() < 0.03, "{c:?}");
+        for i in 0..=20 {
+            let v = 0.05 + 0.95 * i as f32 / 20.0;
+            let c = hue_color(v);
+            assert_eq!(readable(c), c);
+            let off = (hue_of(c) - v).abs();
+            assert!(off < 0.03 || off > 0.92, "{v} came back as {}", hue_of(c));
+        }
+    }
+
+    #[test]
+    fn battery_option_needs_a_battery() {
+        for has in [true, false] {
+            let mut r = Rig::new();
+            r.i.now.battery = r.i.now.battery.filter(|_| has);
+            r.i.set_room(1280.0, 1000.0);
+            r.i.open_panel(false);
+            r.run(0.5);
+            r.click(Act::Options);
+            assert_eq!(r.i.widgets.iter().any(|w| w.act == Act::Flip(Flag::Battery)), has);
         }
     }
 
