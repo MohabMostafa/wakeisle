@@ -13,6 +13,7 @@ public static class Win {
   public static int Saver() { int v; SystemParametersInfo(0x10, 0, out v, 0); return v; }
   // Windows only reports a screensaver as active when it also has a waiting time.
   public static void EnableSaver() { SystemParametersInfo(0x0F, 600, IntPtr.Zero, 3); SystemParametersInfo(0x11, 1, IntPtr.Zero, 3); }
+  public static void EnableAnimation() { SystemParametersInfo(0x1043, 0, (IntPtr)1, 3); }
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, IntPtr t);
   public static IntPtr Find(string c) { return FindWindow(c, IntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
@@ -101,7 +102,9 @@ if ($env:GITHUB_ACTIONS) {
   Send '--quit'
   Check 'the hidden island quits' { $p.HasExited }
 
-  # Left alone, the island opens into a small scene from time to time.
+  # Left alone, the island opens into a small scene from time to time. The build machine has
+  # animation effects turned off, which Wakeisle respects, so turn them on first.
+  [Win]::EnableAnimation()
   [void][Win]::SetCursorPos(300, 400)
   Set-Content $settings "screensaver = christmas" -Encoding UTF8
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
