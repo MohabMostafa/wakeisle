@@ -42,6 +42,44 @@ impl SaverKind {
     }
 }
 
+/// What the resting island does from time to time, so that its lights never stay in one place.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Motion {
+    /// The scene of whichever screensaver is chosen.
+    Match,
+    Off,
+    Glide,
+    Breathe,
+    Look,
+    Scene(SaverKind),
+}
+
+impl Motion {
+    pub fn all() -> impl Iterator<Item = Motion> {
+        [Motion::Match, Motion::Off, Motion::Glide, Motion::Breathe, Motion::Look].into_iter().chain(SaverKind::ALL.into_iter().map(Motion::Scene))
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Motion::Match => "Match the screensaver",
+            Motion::Off => "None",
+            Motion::Glide => "Glide",
+            Motion::Breathe => "Breathe",
+            Motion::Look => "Look around",
+            Motion::Scene(k) => k.name(),
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Motion::Match => "match",
+            Motion::Off => "none",
+            Motion::Glide => "glide",
+            Motion::Breathe => "breathe",
+            Motion::Look => "look",
+            Motion::Scene(k) => k.key(),
+        }
+    }
+}
+
 pub const MAX_MESSAGE: usize = 60;
 
 /// The text every screensaver can show.
@@ -93,6 +131,7 @@ pub struct Config {
     /// Font of the island, and the colour of its text and glow.
     pub font: String,
     pub color: u32,
+    pub motion: Motion,
     pub text: [TextOpts; SAVERS],
     pub scenes: [SceneOpts; SAVERS - SCENE],
     pub matrix_color: usize,
@@ -122,6 +161,7 @@ impl Default for Config {
             across: 0.5,
             font: String::new(),
             color: AMBER,
+            motion: Motion::Match,
             text: std::array::from_fn(|i| text(if i == 0 { "Back in five minutes" } else { "" })),
             scenes: [SceneOpts { speed: 0.5, amount: 0.5, bright: 0.75 }; SAVERS - SCENE],
             matrix_color: 0,
@@ -180,6 +220,7 @@ impl Config {
         put("across", format!("{:.4}", self.across));
         put("island.font", self.font.clone());
         put("island.color", format!("{:06x}", self.color));
+        put("island.animation", self.motion.key().into());
         for k in SaverKind::ALL {
             let (t, p) = (&self.text[k as usize], k.key());
             put(&format!("{p}.message"), t.message.clone());
@@ -251,6 +292,7 @@ impl Config {
             "across" => self.across = part(v, 0.0)?,
             "island.font" => self.font = clean_font(v),
             "island.color" => self.color = readable(u32::from_str_radix(v, 16).ok().filter(|c| *c <= 0xff_ffff)?),
+            "island.animation" => self.motion = Motion::all().find(|m| m.key() == v)?,
             "matrix.color" => self.matrix_color = pick(v, 5)?,
             "matrix.glyphs" => self.glyphs = pick(v, 3)?,
             "matrix.speed" => self.matrix_speed = part(v, 0.05)?,
@@ -301,6 +343,7 @@ mod tests {
         c.glyphs = 2;
         c.font = "Comic Sans MS".into();
         c.color = 0x7cc8ff;
+        c.motion = Motion::Scene(SaverKind::LastLight);
         c.text[7].font = "Georgia".into();
         c.text[8].battery = false;
         c.scenes[4].speed = 0.9;

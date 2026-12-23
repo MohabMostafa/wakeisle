@@ -6,7 +6,7 @@ use std::fs;
 use windows::core::Result;
 
 use super::gfx::{Eyepiece, Gfx, Soft, Surface};
-use crate::config::{Config, SaverKind};
+use crate::config::{Config, Motion, SaverKind};
 use crate::island::{Act, Flag, Island, Pick};
 use crate::savers::{Battery, Now, Place, Saver, Tick};
 
@@ -151,6 +151,22 @@ pub fn run(dir: &str) -> Result<()> {
     i.act(Act::Start);
     st.settle(&mut i, 1.0);
     st.shoot(&mut i, "panel-blue-georgia")?;
+    for (n, m) in Motion::all().enumerate() {
+        let mut i = make(Config { motion: m, ..Default::default() });
+        i.act(Act::Start);
+        st.settle(&mut i, 8.0);
+        i.stir();
+        // Drawn all along, as on a real screen, so that the scene has time to get going.
+        for _ in 0..22 {
+            st.settle(&mut i, 0.1);
+        }
+        st.shoot(&mut i, &format!("idle-{n:02}"))?;
+    }
+    let mut i = make(Config { motion: Motion::Scene(SaverKind::Christmas), ..Default::default() });
+    i.open_panel(false);
+    i.act(Act::Motions);
+    st.settle(&mut i, 1.2);
+    st.shoot(&mut i, "idle-list")?;
     for k in SaverKind::ALL {
         let mut i = make(Config { saver: k, ..Default::default() });
         i.open_panel(false);

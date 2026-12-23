@@ -100,6 +100,18 @@ if ($env:GITHUB_ACTIONS) {
   Check 'touching the top edge brings it back' { $r = [Win]::Rect('WakeisleIsland'); $r.B - $r.T -ge 40 }
   Send '--quit'
   Check 'the hidden island quits' { $p.HasExited }
+
+  # Left alone, the island opens into a small scene from time to time.
+  [void][Win]::SetCursorPos(300, 400)
+  Set-Content $settings "screensaver = christmas" -Encoding UTF8
+  $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
+  Start-Sleep 41
+  $r = [Win]::Rect('WakeisleIsland')
+  if ($r.R - $r.L -ge 150) { Write-Host 'FAIL the island is small while it rests'; $script:failed++ }
+  Check 'the resting island plays its animation' { $r = [Win]::Rect('WakeisleIsland'); $r.R - $r.L -ge 150 }
+  Check 'the island is small again' { $r = [Win]::Rect('WakeisleIsland'); $r.R - $r.L -lt 100 }
+  Send '--quit'
+  Check 'the animated island quits' { $p.HasExited }
 }
 
 Write-Host '--- log'

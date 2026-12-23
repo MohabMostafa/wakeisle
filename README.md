@@ -48,7 +48,7 @@ gh attestation verify .\wakeisle.exe --repo MohabMostafa/wakeisle
 | Keep the screen on | Point at the island and click **Keep me awake** |
 | Set a timer or choose a screensaver | Click the arrow, or open Wakeisle a second time |
 | Move the island | Drag it along the top edge, also to another monitor |
-| Change the font or colour of the island | Click the arrow, then the sliders button |
+| Change the font, colour or idle animation of the island | Click the arrow, then the sliders button |
 | Change a screensaver, its font or its text | Choose it in the panel, then click its options button |
 | Start the screensaver now | **Start now** in the panel, or right-click the island |
 | End the screensaver | Press a key, click, or move the mouse |
@@ -77,6 +77,10 @@ OLED screens can wear unevenly when the same pixels stay lit, so nothing here ho
 The time, the date, your own message and, on a laptop, the battery can be turned on or off for each one. Each can also use any font installed on your PC. In Matrix, the font applies to the message and the date, because the clock is made of rain.
 
 A moving screensaver lowers the risk of uneven wear. It cannot rule it out, and turning the display off is still the best protection when you do not need it on.
+
+### The island on OLED screens
+
+The resting island dims after a few seconds. Every 45 seconds it plays a short animation and settles in a slightly different place, so that nothing stays lit in one spot. It matches your screensaver unless you pick another one under **Idle animation** in the settings. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
 
 ### Commands
 
