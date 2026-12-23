@@ -16,6 +16,13 @@ public static class Win {
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string c, IntPtr t);
   public static IntPtr Find(string c) { return FindWindow(c, IntPtr.Zero); }
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  public struct Point { public int X, Y; }
+  public struct Box { public int L, T, R, B; }
+  [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
+  [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Box r);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  public static Box Rect(string c) { Box r; GetWindowRect(Find(c), out r); return r; }
+  public static bool Touches(string c, int x, int y) { return WindowFromPoint(new Point { X = x, Y = y }) == Find(c); }
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
@@ -76,6 +83,23 @@ if ($env:GITHUB_ACTIONS) {
     Check "$s quits" { $p.HasExited }
     if ((Get-Content $settings -Raw) -notmatch "(?s)island.color = 7cc8ff.*$s.font = Georgia") { Write-Host "FAIL settings of $s were not kept"; $script:failed++ }
   }
+}
+
+if ($env:GITHUB_ACTIONS) {
+  # Hidden, the island cannot be seen, but touching the top edge has to bring it back.
+  [void][Win]::SetCursorPos(300, 400)
+  Set-Content $settings "hide = true" -Encoding UTF8
+  $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
+  Start-Sleep 8
+  $r = [Win]::Rect('WakeisleIsland')
+  Write-Host "hidden island: $($r.L),$($r.T) to $($r.R),$($r.B)"
+  $x = [int](($r.L + $r.R) / 2)
+  Check 'the island is tucked away' { $r = [Win]::Rect('WakeisleIsland'); $r.T -eq 0 -and $r.B -le 8 }
+  Check 'the mouse can touch the hidden island' { [Win]::Touches('WakeisleIsland', $x, 1) }
+  [void][Win]::SetCursorPos($x, 1)
+  Check 'touching the top edge brings it back' { $r = [Win]::Rect('WakeisleIsland'); $r.B - $r.T -ge 40 }
+  Send '--quit'
+  Check 'the hidden island quits' { $p.HasExited }
 }
 
 Write-Host '--- log'

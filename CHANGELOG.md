@@ -4,6 +4,12 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-23
+
+### Fixed
+
+- **Hide when still** now hides the island completely. Before, a thin black strip and the coloured glow around it stayed at the top of the screen, and a glow that stays in one place can wear an OLED screen. Touch the top edge where the island was to bring it back.
+
 ## [0.1.0] - 2026-12-23
 
 ### Added
@@ -33,6 +39,7 @@ First release, for Windows 10 and 11 (64-bit).
 - Commands: `--start`, `--stop`, `--screensaver`, `--quit`, `--debug`.
 - A log file for finding problems, with a detailed mode in Settings.
 
-[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.0.1...v0.1.0
 [0.0.1]: https://github.com/MohabMostafa/wakeisle/releases/tag/v0.0.1

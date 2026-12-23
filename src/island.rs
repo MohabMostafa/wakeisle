@@ -30,6 +30,9 @@ const TOP: f32 = 10.0;
 /// Height of one row of screensavers, and of one font in the list.
 const THUMB: f32 = 99.0;
 const LINE: f32 = 38.0;
+/// How visible the island is while hidden. The eye cannot see it, so neither the strip nor its glow
+/// can wear an OLED screen, but it is not zero, because then Windows would not let the mouse touch it.
+const UNSEEN: f32 = 0.012;
 const NEVER: f64 = f64::INFINITY;
 
 const BODY: Font = Font::ui(13.0, 400);
@@ -1023,7 +1026,8 @@ impl Island {
             _ => (26.0, h / 2.0, 0.98),
         };
         if tucked {
-            (w, h) = (64.0, 5.0);
+            // Wider than it is shown on the way out, as it has to be found without being seen.
+            (w, h) = (120.0, 4.0);
         }
         self.w.to = w;
         self.h.to = h;
@@ -1040,7 +1044,9 @@ impl Island {
         };
         self.a.to = if self.away {
             0.0
-        } else if self.dim && rest && !tucked {
+        } else if tucked {
+            UNSEEN
+        } else if self.dim && rest {
             0.45
         } else {
             1.0
@@ -1641,6 +1647,23 @@ mod tests {
         r.hover();
         r.click(Act::Stop);
         assert_eq!(r.fx(), [Fx::Asleep("button")]);
+    }
+
+    #[test]
+    fn hiding_leaves_nothing_lit_but_can_be_touched() {
+        for dim in [true, false] {
+            let mut r = Rig::new();
+            r.i.cfg.hide = true;
+            r.i.cfg.dim = dim;
+            r.i.start();
+            r.run(12.0);
+            assert_eq!(r.i.a.x, UNSEEN, "the strip or its glow would stay on the screen");
+            assert!((r.i.a.x * 255.0) as u8 > 0, "the mouse could not reach it");
+            assert_eq!(r.i.y.x, 0.0);
+            r.i.pointer_move((60.0, 1.0), 640.0);
+            r.run(1.0);
+            assert_eq!((r.i.a.x, r.i.mode()), (1.0, Mode::HoverOn));
+        }
     }
 
     #[test]
