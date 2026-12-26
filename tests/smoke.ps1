@@ -119,7 +119,7 @@ if ($env:GITHUB_ACTIONS) {
   # By default it runs around the edges of the screen, lets clicks through on the way, and comes back to the centre.
   Set-Content $settings "screensaver = matrix" -Encoding UTF8
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
-  Start-Sleep 20
+  Start-Sleep 41
   $r = [Win]::Rect('WakeisleIsland')
   $middle = ($r.L + $r.R) / 2
   $script:low = 0
