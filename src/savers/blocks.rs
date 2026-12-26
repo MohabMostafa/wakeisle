@@ -256,7 +256,7 @@ impl World {
         const GAP: i32 = 76;
         let (cx, cz) = (x.div_euclid(GAP), z.div_euclid(GAP));
         let q = hash(cx, cz, self.seed + 71);
-        (q % 9 != 0).then(|| (cx * GAP + 31 + (q >> 4) as i32 % 14, cz * GAP + 31 + (q >> 9) as i32 % 14, SEA + 2 + (q >> 14) as i32 % 3))
+        (!q.is_multiple_of(9)).then(|| (cx * GAP + 31 + (q >> 4) as i32 % 14, cz * GAP + 31 + (q >> 9) as i32 % 14, SEA + 2 + (q >> 14) as i32 % 3))
     }
 
     fn get(&self, x: i32, y: i32, z: i32) -> B {
@@ -631,7 +631,7 @@ impl World {
         let r = [d[0] * k - d[2] * s, d[1], d[0] * s + d[2] * k];
         let q = r.map(|v| (v * 130.0).floor() as i32);
         let s = hash(q[0], q[1] * 977 + q[2], 91);
-        if s % 211 == 0 && up > 0.05 {
+        if s.is_multiple_of(211) && up > 0.05 {
             c = add(c, rgb(0xcfdcff), (0.35 + 0.45 * (t * 1.3 + (s >> 9) as f32).sin()).max(0.0));
         }
         // A square moon with a glow.
@@ -849,7 +849,7 @@ impl World {
             let p = add(o, d, k);
             if k > 0.0 && p[0].abs() < 0.5 && p[2].abs() < 0.5 && (0.0..1.0).contains(&p[1]) {
                 let (u, v) = (((p[0] + 0.5) * 16.0) as i32, (p[1] * 16.0) as i32);
-                let flower = q % 5 == 0;
+                let flower = q.is_multiple_of(5);
                 let on = if flower {
                     (u - 8).abs() < 1 && v < 9 || (u - 8).pow(2) + (v - 10).pow(2) < 6
                 } else {

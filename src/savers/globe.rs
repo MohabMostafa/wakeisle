@@ -320,7 +320,7 @@ impl Globe {
 
 fn point(face: usize, x: usize, y: usize, n: usize) -> V {
     let k = |i: usize| (i as f32 + 0.5) / n as f32 * 2.0 - 1.0;
-    let (u, v, s) = (k(x), k(y), if face % 2 == 0 { 1.0 } else { -1.0 });
+    let (u, v, s) = (k(x), k(y), if face.is_multiple_of(2) { 1.0 } else { -1.0 });
     unit(match face / 2 {
         0 => [s, u, v],
         1 => [u, s, v],
@@ -703,7 +703,7 @@ impl Stage {
             self.facet([a, b, c].map(|p| [at[0] + p[0] * size, at[1] - p[1] * size, at[2] + p[2] * size]), color);
         };
         let (grass, sand) = (mix(rgb(0x86c832), rgb(0x3a1408), heat * 0.8), mix(rgb(0xdca85e), rgb(0x5a2210), heat * 0.8));
-        let sea = pick % 4 == 0;
+        let sea = pick.is_multiple_of(4);
         for i in 0..n {
             let j = (i + 1) % n;
             tri([0.0, 0.46, 0.0], top[i], top[j], if sea { mix(rgb(0x2f97e0), grass, heat) } else { grass }, 0.0);

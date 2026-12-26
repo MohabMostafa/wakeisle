@@ -213,7 +213,7 @@ impl Pix {
     /// A lit window with bars. Someone may be standing behind it.
     fn window(&mut self, x: i32, y: i32, w: i32, h: i32, pal: &[u32; 5], lit: u32, seed: u32) {
         let on = lit != 0;
-        let body = (hash(seed as i32, 3, 9) % 3 == 0) as i32;
+        let body = hash(seed as i32, 3, 9).is_multiple_of(3) as i32;
         let at = 2 + (hash(seed as i32, 4, 9) % w.max(1) as u32) as i32 / 2;
         self.arch(x, y, w, h, pal, 2, |i, j| {
             if !on {
@@ -409,7 +409,7 @@ impl Lot {
                         o.pix.set(x + i, y + 2 + j, SOLID | if v > 0.75 { 0xc8b088 } else { 0xb09870 });
                     }
                 }
-                o.pix.tiles(x - 7, y - 42, w + 14, 42, w - 44, if s % 3 == 0 { &SLATE } else { &ROOF }, s);
+                o.pix.tiles(x - 7, y - 42, w + 14, 42, w - 44, if s.is_multiple_of(3) { &SLATE } else { &ROOF }, s);
                 o.pix.stone(x + 98, y - 62, 15, 30, &STONE, s + 2);
                 for i in 0..5 {
                     o.pix.beam(x + i * 32, y, 4, 38);
@@ -503,7 +503,7 @@ impl Lot {
                 }
                 o.lantern(27, GROUND - 38);
                 o.lantern(68, GROUND - 38);
-                o.folk(47, GROUND - 12, s, Job::Sell, s % 2 == 0);
+                o.folk(47, GROUND - 12, s, Job::Sell, s.is_multiple_of(2));
             }
             4 => {
                 // A potion shop, its shelves full of bottles that glow.
@@ -766,7 +766,7 @@ impl Town {
     pub fn draw(&mut self, w: i32, cam: f32, t: f32, mood: &Mood, moon: (f32, f32), people: f32) {
         let h = ROWS as i32;
         // The sky changes slowly, so most of the time the last one will do.
-        if self.dome.w != w || self.age % 4 == 0 {
+        if self.dome.w != w || self.age.is_multiple_of(4) {
             self.view = Pix::new(w, h);
             self.sky(cam, t, mood, moon);
             self.dome = self.view.clone();
