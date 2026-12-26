@@ -252,6 +252,10 @@ pub fn run(dir: &str) -> Result<()> {
             let dt = if secs > 70.0 && t < 48.0 + secs { 0.5 } else { 0.033 };
             let tick = Tick { cfg: &cfg, now: &now, t, dt: dt as f32, calm: false };
             st.soft.paint(&s, w, h, Eyepiece { scale: 1.0, x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, |p| v.frame(p, &tick))?;
+            if k == SaverKind::LastLight && t == 50.0 {
+                // It makes its worlds in the background first, and the story waits for them.
+                std::thread::sleep(std::time::Duration::from_secs(8));
+            }
             t += dt;
         }
         let stride = s.w as usize;
