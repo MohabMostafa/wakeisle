@@ -6,7 +6,9 @@
 mod aurora;
 mod blocks;
 mod christmas;
+mod film;
 mod floating;
+mod galaxy;
 mod globe;
 mod lands;
 mod lastlight;
@@ -14,6 +16,7 @@ mod matrix;
 mod scene;
 mod seasons;
 mod town;
+mod worlds;
 
 #[cfg(windows)]
 pub use matrix::GLYPHS;

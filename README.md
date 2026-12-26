@@ -69,7 +69,7 @@ The screen can still turn off if you press the power button, close the lid, or l
 | Summer | A sun crossing the sea, then fireflies at night |
 | Fall | Leaves on the wind |
 | Winter | Snow and ice crystals |
-| Last Light | Two Earths drift together and collide, their pieces fly apart, and a new Earth is put together from both. Then the next one comes |
+| Last Light | A journey outwards that never ends: from a street lamp in Cairo to Egypt, the Earth, the planets, the stars, the Milky Way and the whole universe, which turns out to be the lamp where it began |
 | Christmas | A tree of coloured lights turning in the snow |
 | Pixel Town | An old town at night in pixel art, with people going about their evening |
 | Block World | A flight over a world of cubes, from sunny meadows into rain, desert, night, snow and autumn woods, each with its own people and animals |

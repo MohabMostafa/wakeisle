@@ -4,6 +4,13 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
+### Changed
+
+- Last Light is a new scene: a journey outwards through space that never ends. It starts at a single street lamp in Cairo. The lights of the Nile appear, the sun rises over Egypt, and the Earth shrinks to a ball. The Moon, the Sun and the planets pass by, then stars and glowing clouds, the Milky Way, other galaxies, and the web that all galaxies form. At the end the whole universe is one point of light, which turns out to be the street lamp in Cairo. One round takes a little over two minutes. Nothing collides any more.
+- The **Wreckage** slider of Last Light is now called **Stars and galaxies**.
+
 ## [0.4.1] - 2026-12-26
 
 ### Fixed
@@ -91,7 +98,8 @@ First release, for Windows 10 and 11 (64-bit).
 - Commands: `--start`, `--stop`, `--screensaver`, `--quit`, `--debug`.
 - A log file for finding problems, with a detailed mode in Settings.
 
-[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.1...v0.5.0
 [0.4.1]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.2.0...v0.3.0

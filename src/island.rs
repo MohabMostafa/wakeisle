@@ -1744,7 +1744,7 @@ impl Island {
                     SaverKind::Spring => "Petals",
                     SaverKind::Summer => "Gulls and fireflies",
                     SaverKind::Fall => "Leaves",
-                    SaverKind::LastLight => "Wreckage",
+                    SaverKind::LastLight => "Stars and galaxies",
                     SaverKind::PixelTown => "People",
                     SaverKind::BlockWorld => "People and animals",
                     _ => "Snow",
