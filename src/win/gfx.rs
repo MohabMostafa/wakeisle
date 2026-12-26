@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::canvas::{Align, Canvas, Color, Face, Font, Sheet, CAP, WHITE};
+use crate::pulse::{self, Step};
 use crate::savers::GLYPHS;
 use crate::{info, warn};
 
@@ -358,10 +359,12 @@ impl Pen {
             self.cur = Level { s: e.scale, x: e.x, y: e.y, w: e.w, h: e.h, alpha: 1.0, clip: Clip::None };
             self.stack.clear();
             self.aim();
+            pulse::at(Step::Scene);
             draw(self);
             while !self.stack.is_empty() {
                 self.pop();
             }
+            pulse::at(Step::Present);
             self.rt.EndDraw(None, None)
         }
     }

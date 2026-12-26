@@ -11,6 +11,7 @@ use super::scene::Pace;
 use super::{smooth, Place, Tick};
 use crate::canvas::{Canvas, Color, BLACK};
 use crate::config::SaverKind;
+use crate::pulse::{self, Step};
 use crate::rng::Rng;
 
 const SIDE: i32 = 16;
@@ -852,7 +853,9 @@ impl World {
 
     /// Draws what the eye sees onto w by h pixels.
     pub fn draw(&mut self, eye: &Eye, s: f32, w: usize, h: usize, t: f32) {
+        pulse::at(Step::World);
         self.visit(eye.at[0], eye.at[2]);
+        pulse::at(Step::Scene);
         self.weather(s, t);
         let folk = self.walkers(eye.at, t);
         let (ys, yc) = eye.yaw.sin_cos();
@@ -992,7 +995,9 @@ impl World {
                     far = leap;
                     let p = add(from, d, far);
                     cell = p.map(|v| v.floor() as i32);
-                    next = std::array::from_fn(|i| if d[i] > 0.0 { (cell[i] as f32 + 1.0 - from[i]) * inv[i] } else { (from[i] - cell[i] as f32) * inv[i] });
+                    // Never back: along the edge of a block, rounding can put the place on the side it
+                    // had left already. Stepping back there and leaping again would go on forever.
+                    next = std::array::from_fn(|i| if d[i] > 0.0 { (cell[i] as f32 + 1.0 - from[i]) * inv[i] } else { (from[i] - cell[i] as f32) * inv[i] }.max(far));
                 }
             }
             let b = self.get(cell[0], cell[1], cell[2]);
@@ -1437,6 +1442,29 @@ mod tests {
             p.picture([0.0, 0.0, 960.0, 540.0], (640, 360), &w.out, true);
             p.save(&format!("land-{i}"));
         }
+    }
+
+    #[test]
+    fn looking_along_the_edges_of_blocks_comes_to_an_end() {
+        let (tell, told) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut w = World::new(12345, 16, (0.6, 0.8));
+            w.visit(636.0, 636.0);
+            for i in 0..40 {
+                for j in 0..60 {
+                    // Right beside an edge, and drifting towards it or away from it very slowly.
+                    let (near, drift) = (636.0 + (i - 20) as f32 * 6.1e-5, 1e-7 * 1.13f32.powi(j));
+                    for (side, ahead) in [(drift, 1.0), (-drift, 1.0), (drift, -1.0), (-drift, -1.0)] {
+                        for fall in [-0.0037, -0.12, -0.3] {
+                            w.look([near, 40.9, 635.95], unit([side, fall, ahead]), None, 0.0);
+                            w.look([635.95, 40.9, near], unit([ahead, fall, side]), None, 0.0);
+                        }
+                    }
+                }
+            }
+            let _ = tell.send(());
+        });
+        assert!(told.recv_timeout(std::time::Duration::from_secs(60)).is_ok(), "a ray never ended");
     }
 
     #[test]

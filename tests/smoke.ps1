@@ -67,6 +67,18 @@ Check 'the island is back' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland'
 Send '--quit'
 Check 'quitting ends the program' { $p.HasExited }
 
+# A screensaver that hangs covers the whole screen, so Wakeisle has to notice it and start again.
+$p = Start-Process $Exe -ArgumentList '--debug', '--start', '--test-hang' -PassThru
+Check 'the island appears before the hang' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
+Send '--screensaver'
+Check 'the screensaver that will hang opens' { [Win]::Find('WakeisleSaver') -ne [IntPtr]::Zero }
+Start-Sleep 8
+Check 'a hanging screensaver goes away' { $p.HasExited -and [Win]::Find('WakeisleSaver') -eq [IntPtr]::Zero }
+Check 'the island is back after the hang' { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
+Check 'the screen is still kept on after the hang' { ([Win]::Power() -band 3) -eq 3 }
+Send '--quit'
+Check 'it quits after the hang' { [Win]::Find('WakeisleIsland') -eq [IntPtr]::Zero }
+
 if ($env:GITHUB_ACTIONS) {
   # Every screensaver in turn, with a chosen font and colour. This replaces the settings file, so it runs only on the build machine.
   $settings = "$env:APPDATA\Wakeisle\settings.txt"
@@ -131,6 +143,7 @@ if ($env:GITHUB_ACTIONS) {
 Write-Host '--- log'
 $log = Get-Content "$env:LOCALAPPDATA\Wakeisle\logs\wakeisle.log" -Encoding UTF8
 $log | Write-Host
-if ($log -match ' (ERROR) ') { Write-Host 'FAIL the log has errors'; $script:failed++ }
+# The hang above was on purpose.
+if ($log -match ' (ERROR) ' -notmatch 'watch: the screensaver hung') { Write-Host 'FAIL the log has errors'; $script:failed++ }
 if ($script:failed) { exit 1 }
 exit 0

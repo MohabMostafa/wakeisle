@@ -16,9 +16,11 @@ use super::gfx::{shadow, Eyepiece, Gfx, Soft, Surface};
 use super::power::Power;
 use super::session::{Life, Session};
 use super::tray::{self, Tray};
+use super::watch;
 use super::{drain, instance, set_hand, sys, Cmd, Ev};
 use crate::config::{clean_message, Config};
 use crate::island::{Act, Fx, Island, Key};
+use crate::pulse::{self, Step};
 use crate::{debug, error, info, logging, warn};
 
 pub const ISSUES: &str = "https://github.com/MohabMostafa/wakeisle/issues/new/choose";
@@ -219,6 +221,7 @@ impl App {
         info!("saver", "starting: {why}");
         self.close_panel();
         self.isle.set_away(true);
+        watch::covered(true, self.isle.on);
         self.session = Session::new(&self.g, &self.isle.cfg, self.time());
         if self.session.is_none() {
             self.isle.set_away(false);
@@ -570,6 +573,8 @@ impl App {
     /// Runs until Quit.
     pub fn run(&mut self) {
         while !self.quit {
+            watch::covered(self.session.is_some(), self.isle.on);
+            pulse::at(Step::Messages);
             let mut m = MSG::default();
             unsafe {
                 while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
@@ -689,6 +694,7 @@ impl App {
 
 /// Waits for the next screen refresh.
 fn pace() {
+    pulse::at(Step::Refresh);
     let t = Instant::now();
     let ok = unsafe { DwmFlush() }.is_ok();
     // With the display off this can return at once, which would spin the processor.

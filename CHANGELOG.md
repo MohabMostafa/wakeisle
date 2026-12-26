@@ -4,6 +4,17 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
+### Fixed
+
+- Block World could freeze after some minutes. As it covers the whole screen, the whole PC seemed frozen. When it looked almost exactly along the edge of a block, one line of sight went back and forth forever.
+- If a screensaver ever freezes for another reason, Wakeisle notices it within about ten seconds, closes it, and starts again with keep awake still on. The log then says what it was doing.
+
+### Added
+
+- The log now also says how much memory Wakeisle uses whenever a screensaver ends.
+
 ## [0.4.0] - 2026-12-26
 
 ### Changed
@@ -80,7 +91,8 @@ First release, for Windows 10 and 11 (64-bit).
 - Commands: `--start`, `--stop`, `--screensaver`, `--quit`, `--debug`.
 - A log file for finding problems, with a detailed mode in Settings.
 
-[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.1...v0.2.0

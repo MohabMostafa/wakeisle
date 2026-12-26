@@ -8,7 +8,7 @@ use windows::Win32::Graphics::Gdi::ValidateRect;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use super::gfx::{Eyepiece, Gfx, Hard};
-use super::{instance, post, sys, Ev};
+use super::{instance, post, sys, watch, Ev};
 use crate::canvas::BLACK;
 use crate::config::Config;
 use crate::savers::{Now, Place, Saver, Tick};
@@ -89,7 +89,7 @@ impl Session {
     pub fn end(&mut self, t: f64, why: &str) {
         if self.ending.is_none() {
             let secs = t - self.began;
-            info!("saver", "ended by {why} after {secs:.0}s, {:.0} frames per second", self.frames as f64 / secs.max(0.1));
+            info!("saver", "ended by {why} after {secs:.0}s, {:.0} frames per second, {} MB of memory", self.frames as f64 / secs.max(0.1), sys::memory());
             self.ending = Some(t);
         }
     }
@@ -144,6 +144,11 @@ impl Session {
         let dt = if self.last > 0.0 { (t - self.last).min(0.1) as f32 } else { 0.033 };
         self.last = t;
         self.frames += 1;
+        if self.frames == 40 && watch::REHEARSE.load(std::sync::atomic::Ordering::Relaxed) {
+            loop {
+                std::thread::park();
+            }
+        }
         for s in &mut self.screens {
             let (w, h) = ((s.m.rect.right - s.m.rect.left) as f32, (s.m.rect.bottom - s.m.rect.top) as f32);
             if s.hard.is_none() {

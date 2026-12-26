@@ -9,6 +9,7 @@ mod island;
 mod logging;
 #[cfg(test)]
 mod paint;
+mod pulse;
 mod rng;
 mod savers;
 mod spring;

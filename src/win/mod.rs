@@ -8,6 +8,7 @@ mod session;
 mod snapshot;
 mod sys;
 mod tray;
+mod watch;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -190,8 +191,21 @@ pub fn main() {
         let ids = (RegisterWindowMessageW(w!("WakeisleCommand")), RegisterWindowMessageW(w!("TaskbarCreated")));
         let _ = MESSAGES.set(ids);
         // Only one Wakeisle runs. A second start hands its request to the first and leaves.
-        let mutex = CreateMutexW(None, false, w!("Local\\WakeisleRunning"));
-        if mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS {
+        let mut mutex = CreateMutexW(None, false, w!("Local\\WakeisleRunning"));
+        let mut other = mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS;
+        // After a hang, the one that hung is still about to go.
+        for _ in 0..if has("--recovered") { 100 } else { 0 } {
+            if !other {
+                break;
+            }
+            if let Ok(m) = mutex {
+                let _ = CloseHandle(m);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            mutex = CreateMutexW(None, false, w!("Local\\WakeisleRunning"));
+            other = mutex.is_ok() && GetLastError() == ERROR_ALREADY_EXISTS;
+        }
+        if other {
             if let Ok(h) = FindWindowW(w!("WakeisleIsland"), None) {
                 let mut pid = 0;
                 GetWindowThreadProcessId(h, Some(&mut pid));
@@ -216,12 +230,20 @@ pub fn main() {
         env!("CARGO_PKG_VERSION"),
         env!("WAKEISLE_COMMIT"),
         sys::windows_version(),
-        if has("--autostart") { ", started with Windows" } else { "" }
+        if has("--autostart") {
+            ", started with Windows"
+        } else if has("--recovered") {
+            ", started again after a hang"
+        } else {
+            ""
+        }
     );
     let _ = logged;
     let cfg = app::read_settings();
     logging::set_verbose(cfg.verbose || has("--debug"));
     power::Power::recover();
+    watch::REHEARSE.store(has("--test-hang"), std::sync::atomic::Ordering::Relaxed);
+    watch::begin();
 
     unsafe {
         for (name, f) in [(w!("WakeisleIsland"), island as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT), (w!("WakeisleShade"), plain)] {
