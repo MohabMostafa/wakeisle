@@ -4,8 +4,11 @@
 
 mod canvas;
 mod config;
+mod goo;
 mod island;
 mod logging;
+#[cfg(test)]
+mod paint;
 mod rng;
 mod savers;
 mod spring;

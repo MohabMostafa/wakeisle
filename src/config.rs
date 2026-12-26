@@ -12,9 +12,11 @@ pub enum SaverKind {
     Winter,
     LastLight,
     Christmas,
+    PixelTown,
+    BlockWorld,
 }
 
-pub const SAVERS: usize = 9;
+pub const SAVERS: usize = 11;
 /// The first screensaver that is a scene. Scenes share the same three sliders.
 pub const SCENE: usize = SaverKind::Spring as usize;
 
@@ -29,12 +31,14 @@ impl SaverKind {
         SaverKind::Winter,
         SaverKind::LastLight,
         SaverKind::Christmas,
+        SaverKind::PixelTown,
+        SaverKind::BlockWorld,
     ];
     pub fn name(self) -> &'static str {
-        ["Matrix", "Drift", "Aurora", "Spring", "Summer", "Fall", "Winter", "Last Light", "Christmas"][self as usize]
+        ["Matrix", "Drift", "Aurora", "Spring", "Summer", "Fall", "Winter", "Last Light", "Christmas", "Pixel Town", "Block World"][self as usize]
     }
     pub fn key(self) -> &'static str {
-        ["matrix", "drift", "aurora", "spring", "summer", "fall", "winter", "last_light", "christmas"][self as usize]
+        ["matrix", "drift", "aurora", "spring", "summer", "fall", "winter", "last_light", "christmas", "pixel_town", "block_world"][self as usize]
     }
     /// Which entry of "scenes" belongs to it.
     pub fn scene(self) -> Option<usize> {
@@ -48,7 +52,8 @@ pub enum Motion {
     /// The scene of whichever screensaver is chosen.
     Match,
     Off,
-    Glide,
+    /// A lap around the edges of the screen as a black drop.
+    Ooze,
     Breathe,
     Look,
     Scene(SaverKind),
@@ -56,13 +61,13 @@ pub enum Motion {
 
 impl Motion {
     pub fn all() -> impl Iterator<Item = Motion> {
-        [Motion::Match, Motion::Off, Motion::Glide, Motion::Breathe, Motion::Look].into_iter().chain(SaverKind::ALL.into_iter().map(Motion::Scene))
+        [Motion::Ooze, Motion::Match, Motion::Off, Motion::Breathe, Motion::Look].into_iter().chain(SaverKind::ALL.into_iter().map(Motion::Scene))
     }
     pub fn name(self) -> &'static str {
         match self {
             Motion::Match => "Match the screensaver",
             Motion::Off => "None",
-            Motion::Glide => "Glide",
+            Motion::Ooze => "Slide around the screen",
             Motion::Breathe => "Breathe",
             Motion::Look => "Look around",
             Motion::Scene(k) => k.name(),
@@ -70,9 +75,10 @@ impl Motion {
     }
     fn key(self) -> &'static str {
         match self {
-            Motion::Match => "match",
+            // "match" was saved for everyone before 0.3.0, chosen or not, and now means the lap.
+            Motion::Match => "screensaver",
             Motion::Off => "none",
-            Motion::Glide => "glide",
+            Motion::Ooze => "ooze",
             Motion::Breathe => "breathe",
             Motion::Look => "look",
             Motion::Scene(k) => k.key(),
@@ -125,9 +131,8 @@ pub struct Config {
     pub dim: bool,
     pub hide: bool,
     pub verbose: bool,
-    /// Where the pill sits: which monitor, and how far across it (0 to 1).
+    /// The monitor the island is on.
     pub monitor: String,
-    pub across: f32,
     /// Font of the island, and the colour of its text and glow.
     pub font: String,
     pub color: u32,
@@ -158,10 +163,9 @@ impl Default for Config {
             hide: false,
             verbose: false,
             monitor: String::new(),
-            across: 0.5,
             font: String::new(),
             color: AMBER,
-            motion: Motion::Match,
+            motion: Motion::Ooze,
             text: std::array::from_fn(|i| text(if i == 0 { "Back in five minutes" } else { "" })),
             scenes: [SceneOpts { speed: 0.5, amount: 0.5, bright: 0.75 }; SAVERS - SCENE],
             matrix_color: 0,
@@ -217,7 +221,6 @@ impl Config {
         put("hide", self.hide.to_string());
         put("detailed_log", self.verbose.to_string());
         put("monitor", self.monitor.clone());
-        put("across", format!("{:.4}", self.across));
         put("island.font", self.font.clone());
         put("island.color", format!("{:06x}", self.color));
         put("island.animation", self.motion.key().into());
@@ -289,10 +292,16 @@ impl Config {
             "hide" => self.hide = v.parse().ok()?,
             "detailed_log" => self.verbose = v.parse().ok()?,
             "monitor" => self.monitor = v.chars().take(64).collect(),
-            "across" => self.across = part(v, 0.0)?,
+            // Saved until 0.2.0. The island now stays in the centre.
+            "across" => {}
             "island.font" => self.font = clean_font(v),
             "island.color" => self.color = readable(u32::from_str_radix(v, 16).ok().filter(|c| *c <= 0xff_ffff)?),
-            "island.animation" => self.motion = Motion::all().find(|m| m.key() == v)?,
+            "island.animation" => {
+                self.motion = match v {
+                    "match" | "glide" => Motion::Ooze,
+                    _ => Motion::all().find(|m| m.key() == v)?,
+                }
+            }
             "matrix.color" => self.matrix_color = pick(v, 5)?,
             "matrix.glyphs" => self.glyphs = pick(v, 3)?,
             "matrix.speed" => self.matrix_speed = part(v, 0.05)?,
@@ -337,7 +346,7 @@ mod tests {
     use super::*;
     #[test]
     fn survives_a_round_trip() {
-        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, across: 0.25, ..Default::default() };
+        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, ..Default::default() };
         c.text[1].message = "a = b # not a comment, سأعود".into();
         c.text[2].h24 = false;
         c.glyphs = 2;
@@ -348,13 +357,15 @@ mod tests {
         c.text[8].battery = false;
         c.scenes[4].speed = 0.9;
         c.scenes[5].amount = 0.25;
+        c.scenes[7].bright = 0.35;
+        c.text[10].message = "hello".into();
         let (d, bad) = Config::from_text(&c.to_text());
         assert_eq!(c, d);
         assert!(bad.is_empty());
     }
     #[test]
     fn damaged_files_fall_back_to_defaults() {
-        let (c, bad) = Config::from_text("idle = -9\nduration = banana\nmatrix.color = 99\nacross = NaN\nnonsense\nwhat.ever = 1\ndim = false");
+        let (c, bad) = Config::from_text("idle = -9\nduration = banana\nmatrix.color = 99\nmatrix.speed = NaN\nnonsense\nwhat.ever = 1\ndim = false");
         assert_eq!(c, Config { dim: false, ..Default::default() });
         assert_eq!(bad.len(), 6);
     }
@@ -364,6 +375,16 @@ mod tests {
         assert!(bad.is_empty());
         assert_eq!((c.saver, c.text[2].message.as_str(), c.aurora_speed, c.text[1].date), (SaverKind::Aurora, "hi", 0.7, false));
         assert_eq!(c.color, AMBER);
+    }
+    #[test]
+    fn everyone_gets_the_lap_once_and_can_choose_again() {
+        for old in ["match", "glide"] {
+            let (mut c, bad) = Config::from_text(&format!("across = 0.2000\nisland.animation = {old}"));
+            assert!(bad.is_empty());
+            assert_eq!(c.motion, Motion::Ooze);
+            c.motion = Motion::Match;
+            assert_eq!(Config::from_text(&c.to_text()).0.motion, Motion::Match);
+        }
     }
     #[test]
     fn island_colours_can_always_be_read() {

@@ -20,7 +20,7 @@ If you leave the PC, Wakeisle can cover the screen with a screensaver that is sa
 - **Light.** It uses no processor time while the island is still, and about 10 MB of memory.
 - **Honest.** It uses the official Windows power request. It does not fake key presses or mouse movement.
 
-<img src="docs/panel.png" alt="The panel with timers, the Stop button and nine screensavers, next to the settings with another font and colour">
+<img src="docs/panel.png" alt="The panel with timers, the Stop button and eleven screensavers, next to the settings with another font and colour">
 
 ## Get it
 
@@ -47,7 +47,7 @@ gh attestation verify .\wakeisle.exe --repo MohabMostafa/wakeisle
 | --- | --- |
 | Keep the screen on | Point at the island and click **Keep me awake** |
 | Set a timer or choose a screensaver | Click the arrow, or open Wakeisle a second time |
-| Move the island | Drag it along the top edge, also to another monitor |
+| Move the island to another monitor | Drag it there. It always sits in the middle of the top edge |
 | Change the font, colour or idle animation of the island | Click the arrow, then the sliders button |
 | Change a screensaver, its font or its text | Choose it in the panel, then click its options button |
 | Start the screensaver now | **Start now** in the panel, or right-click the island |
@@ -58,7 +58,7 @@ The screen can still turn off if you press the power button, close the lid, or l
 
 ### Screensavers
 
-<img src="docs/savers.png" alt="The nine screensavers: Matrix, Drift, Aurora, Spring, Summer, Fall, Winter, Last Light and Christmas">
+<img src="docs/savers.png" alt="The eleven screensavers: Matrix, Drift, Aurora, Spring, Summer, Fall, Winter, Last Light, Christmas, Pixel Town and Block World">
 
 | Screensaver | What it shows |
 | --- | --- |
@@ -69,10 +69,12 @@ The screen can still turn off if you press the power button, close the lid, or l
 | Summer | A sun crossing the sea, then fireflies at night |
 | Fall | Leaves on the wind |
 | Winter | Snow and ice crystals |
-| Last Light | A black sun that swallows a broken world, collapses, and is born again |
+| Last Light | Two Earths that circle each other, collide, melt into one and cool into a new world |
 | Christmas | A tree of coloured lights turning in the snow |
+| Pixel Town | An old town at night in pixel art, with people going about their evening |
+| Block World | A flight over a world of cubes, past villages, woods and water |
 
-OLED screens can wear unevenly when the same pixels stay lit, so nothing here holds still. In Matrix, the clock and message form out of the rain, wash away, and return somewhere else. In all the others, the text moves slowly, fades out and comes back in a new place.
+OLED screens can wear unevenly when the same pixels stay lit, so nothing here holds still. Pixel Town and Block World fill the whole screen, so they play at night, stay dim and never stop moving. The other nine leave most of the screen black. In Matrix, the clock and message form out of the rain, wash away, and return somewhere else. In all the others, the text moves slowly, fades out and comes back in a new place.
 
 The time, the date, your own message and, on a laptop, the battery can be turned on or off for each one. Each can also use any font installed on your PC. In Matrix, the font applies to the message and the date, because the clock is made of rain.
 
@@ -80,7 +82,7 @@ A moving screensaver lowers the risk of uneven wear. It cannot rule it out, and 
 
 ### The island on OLED screens
 
-The resting island dims after a few seconds. Every 45 seconds it plays a short animation and settles in a slightly different place, so that nothing stays lit in one spot. It matches your screensaver unless you pick another one under **Idle animation** in the settings. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
+The resting island dims after a few seconds. Every 45 seconds it sinks into the top edge, slides once around the screen as a black drop, and falls back into its place in the middle. After each lap its eye and its text swap sides and sit a little higher or lower, so that nothing stays lit in one spot. Clicks go through the drop, and pointing at the island's place ends the lap at once. **Idle animation** in the settings offers other animations, or none. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
 
 ### Commands
 
@@ -135,4 +137,4 @@ The island, its animation and the screensavers in `src` know nothing about Windo
 
 ## License
 
-[MIT](LICENSE). Wakeisle is an independent project and is not affiliated with Apple, Microsoft or Warner Bros.
+[MIT](LICENSE). Wakeisle is an independent project and is not affiliated with Apple, Microsoft, Mojang or Warner Bros.

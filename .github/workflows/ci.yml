@@ -1,7 +1,7 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, "release/**"]
   pull_request:
 permissions:
   contents: read
@@ -32,3 +32,14 @@ jobs:
       - name: Run the real program
         shell: pwsh
         run: ./tests/smoke.ps1 target/release/wakeisle.exe
+      - name: Draw every screen
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory shots | Out-Null
+          Start-Process target/release/wakeisle.exe -ArgumentList '--snapshot', "$PWD/shots" -Wait
+          if (-not (Test-Path shots/saver-block_world.png)) { throw 'The pictures were not drawn' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screens
+          path: shots
+          retention-days: 7

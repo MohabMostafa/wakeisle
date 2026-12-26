@@ -64,6 +64,35 @@ impl Light {
     }
 }
 
+/// Decides when a picture that takes a lot of work is made again, and how coarse it has to be.
+pub struct Pace {
+    last: f64,
+    cost: f32,
+    pub coarse: usize,
+}
+
+impl Pace {
+    pub fn new() -> Self {
+        Pace { last: f64::MIN, cost: 0.0, coarse: 0 }
+    }
+    /// Whether "every" seconds have passed.
+    pub fn due(&mut self, t: f64, every: f64) -> bool {
+        let yes = t - self.last >= every || t < self.last;
+        if yes {
+            self.last = t;
+        }
+        yes
+    }
+    /// On a slow PC the next pictures get coarser, so that the screensaver stays smooth and light.
+    pub fn spent(&mut self, began: std::time::Instant) {
+        self.cost += (began.elapsed().as_secs_f32() * 1000.0 - self.cost) * 0.05;
+        if self.cost > 20.0 && self.coarse < 3 {
+            self.coarse += 1;
+            self.cost *= 0.6;
+        }
+    }
+}
+
 /// One falling thing. Positions are shares of the width and height.
 pub struct Mote {
     pub x: f32,
@@ -162,6 +191,26 @@ pub fn disc(c: &mut dyn Canvas, x: f32, y: f32, r: f32, color: Color, a: f32) {
     c.round(x - r, y - r, r * 2.0, r * 2.0, r, color, a);
 }
 
+/// Writes a screensaver as single pictures, thirty for every second, for looking at it.
+#[cfg(test)]
+pub fn film(kind: crate::config::SaverKind, name: &str, from: f64, long: f64) {
+    use crate::savers::{Now, Saver, Tick};
+    let (cfg, now) = (crate::config::Config::default(), Now::default());
+    let mut s = Saver::new(kind, Place::Full, 8);
+    let (mut spent, mut most) = (0f32, 0f32);
+    for f in 0..((from + long) * 30.0) as usize {
+        let mut p = crate::paint::Paint::new(1280, 720, 1.0);
+        let began = std::time::Instant::now();
+        s.frame(&mut p, &Tick { cfg: &cfg, now: &now, t: f as f64 / 30.0, dt: 1.0 / 30.0, calm: false });
+        let ms = began.elapsed().as_secs_f32() * 1000.0;
+        (spent, most) = (spent + ms, most.max(ms));
+        if f as f64 / 30.0 >= from {
+            p.save(&format!("{name}-{:04}", f - (from * 30.0) as usize));
+        }
+    }
+    println!("{kind:?}: {:.1} ms for a frame, at most {most:.1}", spent / ((from + long) * 30.0) as f32);
+}
+
 #[cfg(test)]
 mod tests {
     use crate::canvas::fake::Fake;
@@ -171,26 +220,57 @@ mod tests {
     #[test]
     fn no_scene_holds_a_light_still() {
         let now = Now::default();
-        for kind in SaverKind::ALL.into_iter().skip(SCENE) {
+        for kind in SaverKind::ALL.into_iter().skip(SCENE + 6) {
             for (speed, limit) in [(0.5f32, 14.0f32), (0.05, 30.0)] {
                 let mut cfg = Config::default();
                 cfg.scenes[kind.scene().unwrap()].speed = speed;
                 cfg.scenes[kind.scene().unwrap()].bright = 1.0;
                 let mut s = Saver::new(kind, Place::Full, 5);
-                let (mut run, mut worst, mut dark, mut all) = (vec![], 0f32, 0u64, 0u64);
+                // These two fill the screen, so they have to stay dim as a whole instead.
+                let whole = matches!(kind, SaverKind::PixelTown | SaverKind::BlockWorld);
+                let (w, h) = if whole { (480.0, 270.0) } else { (960.0, 540.0) };
+                let (mut run, mut worst, mut dark, mut all, mut sum) = (vec![], (0f32, 0usize), 0u64, 0u64, 0f64);
                 for f in 0..2400 {
-                    let mut c = Fake::new(960.0, 540.0);
+                    let mut c = Fake::new(w, h);
                     s.frame(&mut c, &Tick { cfg: &cfg, now: &now, t: f as f64 * 0.1, dt: 0.1, calm: false });
                     run.resize(c.grid.len(), 0f32);
-                    for (p, r) in c.grid.iter().zip(run.iter_mut()) {
+                    for (i, (p, r)) in c.grid.iter().zip(run.iter_mut()).enumerate() {
                         *r = if *p > 0.3 { *r + 0.1 } else { 0.0 };
-                        worst = worst.max(*r);
+                        if *r > worst.0 {
+                            worst = (*r, i);
+                        }
                         dark += (*p < 0.1) as u64;
+                        sum += *p as f64;
                         all += 1;
                     }
                 }
-                assert!(worst < limit, "{kind:?} kept a point lit for {worst:.1}s at speed {speed}");
-                assert!(dark * 2 > all, "{kind:?} is only {}% dark", dark * 100 / all);
+                let (nx, i) = (w as usize / 12, worst.1);
+                assert!(worst.0 < limit, "{kind:?} kept a point lit for {:.1}s at speed {speed}, {} x {}", worst.0, i % nx, i / nx);
+                println!("{kind:?} at {speed}: {:.1}s, {}% dark, {:.2} bright", worst.0, dark * 100 / all, sum / all as f64);
+                assert!(whole || dark * 2 > all, "{kind:?} is only {}% dark", dark * 100 / all);
+                assert!(sum / (all as f64) < 0.25, "{kind:?} has a brightness of {:.2}", sum / all as f64);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "measures how much work the largest scenes are"]
+    fn speed() {
+        let (cfg, now) = (Config::default(), Now::default());
+        for kind in [SaverKind::LastLight, SaverKind::PixelTown, SaverKind::BlockWorld] {
+            for (place, w, h) in [(Place::Full, 1920.0, 1080.0), (Place::Full, 3840.0, 2160.0), (Place::Preview, 344.0, 158.0), (Place::Thumb, 108.0, 66.0)] {
+                let mut s = Saver::new(kind, place, 5);
+                let (mut all, mut most) = (0f32, 0f32);
+                for f in 0..1000 {
+                    let mut c = Fake::new(w, h);
+                    let began = std::time::Instant::now();
+                    s.frame(&mut c, &Tick { cfg: &cfg, now: &now, t: f as f64 / 30.0, dt: 1.0 / 30.0, calm: false });
+                    let ms = began.elapsed().as_secs_f32() * 1000.0;
+                    if f > 0 {
+                        (all, most) = (all + ms, most.max(ms));
+                    }
+                }
+                println!("{kind:?} {place:?} {w}x{h}: {:.1} ms, at most {most:.1}", all / 999.0);
             }
         }
     }

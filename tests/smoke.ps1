@@ -70,7 +70,7 @@ Check 'quitting ends the program' { $p.HasExited }
 if ($env:GITHUB_ACTIONS) {
   # Every screensaver in turn, with a chosen font and colour. This replaces the settings file, so it runs only on the build machine.
   $settings = "$env:APPDATA\Wakeisle\settings.txt"
-  foreach ($s in 'drift', 'aurora', 'spring', 'summer', 'fall', 'winter', 'last_light', 'christmas') {
+  foreach ($s in 'drift', 'aurora', 'spring', 'summer', 'fall', 'winter', 'last_light', 'christmas', 'pixel_town', 'block_world') {
     Set-Content $settings "screensaver = $s`n$s.font = Georgia`nisland.font = Arial`nisland.color = 7cc8ff" -Encoding UTF8
     $p = Start-Process $Exe -ArgumentList '--debug' -PassThru
     Check "the island appears for $s" { [Win]::IsWindowVisible([Win]::Find('WakeisleIsland')) }
@@ -106,7 +106,7 @@ if ($env:GITHUB_ACTIONS) {
   # animation effects turned off, which Wakeisle respects, so turn them on first.
   [Win]::EnableAnimation()
   [void][Win]::SetCursorPos(300, 400)
-  Set-Content $settings "screensaver = christmas" -Encoding UTF8
+  Set-Content $settings "screensaver = christmas`nisland.animation = screensaver" -Encoding UTF8
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
   Start-Sleep 41
   $r = [Win]::Rect('WakeisleIsland')
@@ -115,6 +115,18 @@ if ($env:GITHUB_ACTIONS) {
   Check 'the island is small again' { $r = [Win]::Rect('WakeisleIsland'); $r.R - $r.L -lt 100 }
   Send '--quit'
   Check 'the animated island quits' { $p.HasExited }
+
+  # By default it runs around the edges of the screen, lets clicks through on the way, and comes back to the centre.
+  Set-Content $settings "screensaver = matrix" -Encoding UTF8
+  $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
+  Start-Sleep 20
+  $r = [Win]::Rect('WakeisleIsland')
+  $middle = ($r.L + $r.R) / 2
+  $script:low = 0
+  Check 'the island runs along the bottom of the screen' { $r = [Win]::Rect('WakeisleIsland'); $script:low = [Math]::Max($script:low, $r.T); $script:low -ge 300 }
+  Check 'the island is back in the centre' { $r = [Win]::Rect('WakeisleIsland'); $r.T -lt 30 -and $r.R - $r.L -lt 100 -and [Math]::Abs(($r.L + $r.R) / 2 - $middle) -le 1 }
+  Send '--quit'
+  Check 'the island quits after its lap' { $p.HasExited }
 }
 
 Write-Host '--- log'

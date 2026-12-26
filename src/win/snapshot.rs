@@ -6,6 +6,7 @@ use std::fs;
 use windows::core::Result;
 
 use super::gfx::{Eyepiece, Gfx, Soft, Surface};
+use crate::canvas::{Canvas, Color};
 use crate::config::{Config, Motion, SaverKind};
 use crate::island::{Act, Flag, Island, Pick};
 use crate::savers::{Battery, Now, Place, Saver, Tick};
@@ -178,6 +179,27 @@ pub fn run(dir: &str) -> Result<()> {
         st.shoot(&mut i, &format!("options-{}", k.key()))?;
     }
 
+    // The lap around the screen, over something like a wallpaper.
+    let (w, h) = (1280i32, 690i32);
+    let mut s = Surface::new(w, h)?;
+    let mut i = make(Config { color: 0x7be3a0, ..Default::default() });
+    i.act(Act::Start);
+    st.settle(&mut i, 8.0);
+    i.stir();
+    for f in 0..84 {
+        st.settle(&mut i, 0.1);
+        let [x, y, iw, ih] = i.frame();
+        let clip = Eyepiece { scale: 1.0, x, y, w: iw, h: ih };
+        st.soft.paint(&s, w, h, clip, |p| {
+            for (n, c) in [0x33507a, 0x4a6288, 0x6d7a94, 0x9a8f96, 0xb98f7c].into_iter().enumerate() {
+                p.rect(-x, n as f32 * 138.0 - y, w as f32, 138.0, Color::hex(c), 1.0);
+            }
+            i.draw(p)
+        })?;
+        let stride = s.w as usize;
+        png(&format!("{dir}/lap-{f:03}.png"), w as usize, h as usize, stride, s.pixels());
+    }
+
     // Full screens, large enough to judge.
     let (w, h) = (1600i32, 900i32);
     let mut s = Surface::new(w, h)?;
@@ -195,9 +217,13 @@ pub fn run(dir: &str) -> Result<()> {
         ("summer-night", SaverKind::Summer, 62.0),
         ("fall", SaverKind::Fall, 5.0),
         ("winter", SaverKind::Winter, 5.0),
-        ("last_light-birth", SaverKind::LastLight, 1.2),
-        ("last_light", SaverKind::LastLight, 20.0),
-        ("last_light-collapse", SaverKind::LastLight, 47.6),
+        ("last_light", SaverKind::LastLight, 16.0),
+        ("last_light-hit", SaverKind::LastLight, 31.5),
+        ("last_light-molten", SaverKind::LastLight, 42.0),
+        ("pixel_town", SaverKind::PixelTown, 5.0),
+        ("pixel_town-later", SaverKind::PixelTown, 60.0),
+        ("block_world", SaverKind::BlockWorld, 5.0),
+        ("block_world-later", SaverKind::BlockWorld, 45.0),
         ("christmas", SaverKind::Christmas, 5.0),
         ("christmas-georgia", SaverKind::Christmas, 20.0),
     ] {

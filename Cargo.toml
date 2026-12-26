@@ -1,6 +1,6 @@
 [package]
 name = "wakeisle"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A tiny island at the top of your screen that keeps Windows awake, with OLED-safe screensavers."
 license = "MIT"
@@ -49,3 +49,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 debug = "line-tables-only"
+
+# The tests draw thousands of frames.
+[profile.test]
+opt-level = 2

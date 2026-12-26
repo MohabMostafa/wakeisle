@@ -92,7 +92,13 @@ pub trait Canvas {
     /// Draws one rain glyph centred on (x, y). style: 0 plain, 1 glowing, 2 leading.
     fn glyph(&mut self, sheet: Sheet, index: usize, style: usize, x: f32, y: f32, a: f32);
     /// Stretches BGRA pixels over the whole drawing area.
-    fn image(&mut self, w: usize, h: usize, pixels: &[u32]);
+    fn image(&mut self, w: usize, h: usize, pixels: &[u32]) {
+        let (cw, ch) = self.size();
+        self.picture([0.0, 0.0, cw, ch], (w, h), pixels, false);
+    }
+    /// Stretches BGRA pixels, multiplied by their alpha, over a box. Crisp keeps every pixel a sharp
+    /// square, for pixel art.
+    fn picture(&mut self, to: [f32; 4], size: (usize, usize), pixels: &[u32], crisp: bool);
 }
 
 /// Cap height of the interface font as a share of its size.
@@ -201,12 +207,17 @@ pub mod fake {
             self.texts.push((s.into(), cx, cy, a));
         }
         fn glyph(&mut self, _: Sheet, _: usize, _: usize, _: f32, _: f32, _: f32) {}
-        fn image(&mut self, w: usize, h: usize, p: &[u32]) {
+        fn picture(&mut self, [x, y, tw, th]: [f32; 4], (w, h): (usize, usize), p: &[u32], _: bool) {
+            assert_eq!(p.len(), w * h);
             self.image = p.to_vec();
-            let (nx, ny) = ((self.w / STEP) as usize, (self.h / STEP) as usize);
+            let nx = (self.w / STEP) as usize;
             for (i, g) in self.grid.iter_mut().enumerate() {
-                let v = p[(i / nx * h / ny) * w + i % nx * w / nx];
-                *g = (v >> 16 & 255).max(v >> 8 & 255).max(v & 255) as f32 / 255.0;
+                let at = (((i % nx) as f32 + 0.5) * STEP - x, ((i / nx) as f32 + 0.5) * STEP - y);
+                if at.0 >= 0.0 && at.1 >= 0.0 && at.0 < tw && at.1 < th {
+                    let v = p[(at.1 / th * h as f32) as usize * w + (at.0 / tw * w as f32) as usize];
+                    let a = (v >> 24) as f32 / 255.0;
+                    *g = *g * (1.0 - a) + (v >> 16 & 255).max(v >> 8 & 255).max(v & 255) as f32 / 255.0;
+                }
             }
         }
     }

@@ -319,7 +319,7 @@ pub struct Pen {
     base: f32,
     laid: HashMap<u64, Laid>,
     rain: Vec<Rain>,
-    picture: Option<(usize, usize, ID2D1Bitmap)>,
+    pictures: Vec<(usize, usize, ID2D1Bitmap)>,
     /// The font that stands in for Face::Text, and how much smaller it is drawn so that labels
     /// in a wide font still fit.
     text: (String, Option<Face>, f32),
@@ -344,7 +344,7 @@ impl Pen {
             rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let brush = rt.CreateSolidColorBrush(&color(WHITE, 1.0), None)?;
             let cur = Level { s: 1.0, x: 0.0, y: 0.0, w: 0.0, h: 0.0, alpha: 1.0, clip: Clip::None };
-            Ok(Pen { g, rt, brush, cur, stack: vec![], base: 1.0, laid: HashMap::new(), rain: vec![], picture: None, text: Default::default() })
+            Ok(Pen { g, rt, brush, cur, stack: vec![], base: 1.0, laid: HashMap::new(), rain: vec![], pictures: vec![], text: Default::default() })
         }
     }
 
@@ -695,23 +695,31 @@ impl Canvas for Pen {
             )
         }
     }
-    fn image(&mut self, w: usize, h: usize, px: &[u32]) {
-        let same = self.picture.as_ref().is_some_and(|p| (p.0, p.1) == (w, h));
-        if !same {
-            match unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, None, 0, &bitmap_props()) } {
-                Ok(b) => self.picture = Some((w, h, b)),
+    fn picture(&mut self, to: [f32; 4], (w, h): (usize, usize), px: &[u32], crisp: bool) {
+        let i = match self.pictures.iter().position(|p| (p.0, p.1) == (w, h)) {
+            Some(i) => i,
+            None => match unsafe { self.rt.CreateBitmap(D2D_SIZE_U { width: w as u32, height: h as u32 }, None, 0, &bitmap_props()) } {
+                Ok(b) => {
+                    // A few sizes are in use at once. Old ones go when the window or scene changes.
+                    if self.pictures.len() >= 6 {
+                        self.pictures.remove(0);
+                    }
+                    self.pictures.push((w, h, b));
+                    self.pictures.len() - 1
+                }
                 Err(e) => {
                     warn!("gfx", "picture failed: {e}");
                     return;
                 }
-            }
-        }
-        let Some((_, _, b)) = &self.picture else { return };
+            },
+        };
+        let b = &self.pictures[i].2;
+        let mode = if crisp { D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_BITMAP_INTERPOLATION_MODE_LINEAR };
         unsafe {
             if let Err(e) = b.CopyFromMemory(None, px.as_ptr() as *const c_void, w as u32 * 4) {
                 warn!("gfx", "picture copy failed: {e}");
             }
-            self.rt.DrawBitmap(b, Some(&rect(0.0, 0.0, self.cur.w, self.cur.h)), self.cur.alpha, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            self.rt.DrawBitmap(b, Some(&rect(to[0], to[1], to[2], to[3])), self.cur.alpha, mode, None);
         }
     }
 }

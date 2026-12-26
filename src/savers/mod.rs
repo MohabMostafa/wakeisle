@@ -4,12 +4,15 @@
 //! light keeps moving. The tests in this folder enforce it.
 
 mod aurora;
+mod blocks;
 mod christmas;
 mod floating;
+mod globe;
 mod lastlight;
 mod matrix;
 mod scene;
 mod seasons;
+mod town;
 
 #[cfg(windows)]
 pub use matrix::GLYPHS;
@@ -85,6 +88,8 @@ pub enum Saver {
     Season(Box<seasons::Season>),
     LastLight(Box<lastlight::LastLight>),
     Christmas(Box<christmas::Christmas>),
+    Town(Box<town::PixelTown>),
+    Blocks(Box<blocks::Blocks>),
 }
 
 impl Saver {
@@ -96,6 +101,8 @@ impl Saver {
             SaverKind::Spring | SaverKind::Summer | SaverKind::Fall | SaverKind::Winter => Saver::Season(Box::new(seasons::Season::new(kind, place, seed))),
             SaverKind::LastLight => Saver::LastLight(Box::new(lastlight::LastLight::new(place, seed))),
             SaverKind::Christmas => Saver::Christmas(Box::new(christmas::Christmas::new(place, seed))),
+            SaverKind::PixelTown => Saver::Town(Box::new(town::PixelTown::new(place, seed))),
+            SaverKind::BlockWorld => Saver::Blocks(Box::new(blocks::Blocks::new(place, seed))),
         }
     }
     /// Draws one frame over the whole canvas area.
@@ -108,6 +115,8 @@ impl Saver {
             Saver::Season(s) => s.frame(c, k),
             Saver::LastLight(s) => s.frame(c, k),
             Saver::Christmas(s) => s.frame(c, k),
+            Saver::Town(s) => s.frame(c, k),
+            Saver::Blocks(s) => s.frame(c, k),
             Saver::Drift(f) => {
                 let look = floating::Look { size: 1.0, weight: WEIGHTS[k.cfg.weight], color: Color::hex(DRIFT_COLORS[k.cfg.drift_color]), alpha: 0.25 + 0.75 * k.cfg.drift_bright };
                 f.frame(c, k, &k.cfg.text[SaverKind::Drift as usize], &look);

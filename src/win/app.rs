@@ -34,6 +34,9 @@ pub struct App {
     shade_surf: Option<Surface>,
     /// What the shadow was last drawn for, so it is only redrawn when it changes.
     shade_key: [i32; 5],
+    /// The island is out on a lap, where clicks pass through it, and when it was last seen there.
+    out: bool,
+    out_at: f64,
     mon: sys::Monitor,
     /// Where the island's corner falls between pixels.
     offset: (f32, f32),
@@ -134,6 +137,8 @@ impl App {
             surf: None,
             shade_surf: None,
             shade_key: [0; 5],
+            out: false,
+            out_at: -9.0,
             mon,
             offset: (0.0, 0.0),
             corner: POINT::default(),
@@ -476,9 +481,8 @@ impl App {
 
     fn paint(&mut self) {
         let s = self.mon.scale;
-        let (w, h) = (self.isle.w.x.max(20.0), self.isle.h.x.max(4.0));
-        let x = self.mon.work.left as f32 + (self.isle.cx.x - w / 2.0) * s;
-        let y = self.mon.work.top as f32 + self.isle.y.x * s;
+        let [x, y, w, h] = self.isle.frame();
+        let (x, y) = (self.mon.work.left as f32 + x * s, self.mon.work.top as f32 + y * s);
         let a = self.isle.a.x.clamp(0.0, 1.0);
         if a <= 0.004 && self.isle.away {
             if self.visible {
@@ -495,6 +499,27 @@ impl App {
         let size = SIZE { cx: (w * s + self.offset.0).ceil() as i32 + 1, cy: (h * s + self.offset.1).ceil() as i32 + 1 };
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (a * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
 
+        let out = self.isle.lapping();
+        if out != self.out {
+            self.out = out;
+            unsafe {
+                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+                let through = WS_EX_TRANSPARENT.0 as isize;
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if out { ex | through } else { ex & !through });
+                if out {
+                    // A shadow and glow have no place around the drop.
+                    let none = BLENDFUNCTION { SourceConstantAlpha: 0, ..blend };
+                    let _ = UpdateLayeredWindow(self.shade, None, None, None, None, None, COLORREF(0), Some(&none), ULW_ALPHA);
+                }
+            }
+        }
+        let now = self.time();
+        if out {
+            self.out_at = now;
+        }
+        let back = ((now - self.out_at) / 0.3).clamp(0.0, 1.0) as f32;
+        let shade_blend = BLENDFUNCTION { SourceConstantAlpha: (a * back * 255.0) as u8, ..blend };
+
         // Shadow first, underneath.
         let m = (MARGIN * s).round();
         let glow = self.isle.glow.x;
@@ -502,7 +527,7 @@ impl App {
         let tint = self.isle.accent();
         let shade_size = SIZE { cx: (w * s + 2.0 * m).ceil() as i32, cy: (h * s + 2.0 * m).ceil() as i32 };
         let shade_at = POINT { x: (x - m).round() as i32, y: (y - m).round() as i32 };
-        let mut draw = || -> Result<()> {
+        let mut shade = || -> Result<()> {
             let fresh = key == self.shade_key && self.shade_surf.is_some();
             let sf = Surface::fit(&mut self.shade_surf, shade_size.cx, shade_size.cy)?;
             if !fresh {
@@ -511,8 +536,12 @@ impl App {
                 shadow(sf.pixels(), stride, m, (w * s, h * s), (h / 2.0).min(34.0) * s, s, if h > 60.0 { 0.42 } else { 0.24 }, glow, tint);
             }
             let zero = POINT::default();
-            unsafe { UpdateLayeredWindow(self.shade, None, Some(&shade_at), Some(&shade_size), Some(sf.dc), Some(&zero), COLORREF(0), Some(&blend), ULW_ALPHA)? };
-
+            unsafe { UpdateLayeredWindow(self.shade, None, Some(&shade_at), Some(&shade_size), Some(sf.dc), Some(&zero), COLORREF(0), Some(&shade_blend), ULW_ALPHA) }
+        };
+        let shaded = if out { Ok(()) } else { shade() };
+        let draw = || -> Result<()> {
+            shaded?;
+            let zero = POINT::default();
             let sf = Surface::fit(&mut self.surf, size.cx, size.cy)?;
             let isle = &mut self.isle;
             self.soft.paint(sf, size.cx, size.cy, Eyepiece { scale: s, x: self.offset.0, y: self.offset.1, w, h }, |p| isle.draw(p))?;
@@ -559,6 +588,13 @@ impl App {
             self.isle.t = t;
             if t - self.polled >= 1.0 {
                 self.poll(t);
+            }
+            if self.isle.lapping() {
+                // Clicks pass through the drop, so look for the mouse where the island belongs.
+                let (p, s) = (sys::cursor(), self.mon.scale);
+                if self.isle.at_home((p.x - self.mon.work.left) as f32 / s, (p.y - self.mon.work.top) as f32 / s) {
+                    self.isle.recall();
+                }
             }
             self.isle.tick();
             if self.isle.open && self.clicked_outside() && self.edit.is_none() {

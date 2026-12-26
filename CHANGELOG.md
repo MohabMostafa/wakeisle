@@ -4,6 +4,25 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+### Added
+
+- Pixel Town, a screensaver in pixel art: an endless street in an old town at night, with walkers, guards, a market stall, a tavern, a forge and a potion shop. The moon crosses the sky, and each time the evening takes on another colour.
+- Block World, a screensaver made of cubes: a slow flight over hills, woods and water, past villages with torches, villagers and animals. All of it is made while it plays, so it never repeats.
+- A new idle animation, **Slide around the screen**. The resting island sinks into the top edge, slides once around the screen as a black drop, and falls back into its place. It is now the default, also if you had **Match the screensaver** or **Glide** before. You can choose another one under **Idle animation** in **Settings**.
+
+### Changed
+
+- The island always sits in the middle of the top edge. Dragging moves it to another monitor.
+- After each lap, the eye and the text of the island swap sides and change their height a little, to protect OLED screens.
+- With **Dim when still** on, the coloured glow around the island goes out while it rests.
+- Last Light is a new scene: two Earths circle each other, collide, melt into one and cool into a new world.
+
+### Removed
+
+- The Glide animation. The new one takes its place.
+
 ## [0.2.0] - 2026-12-23
 
 ### Added
@@ -49,7 +68,8 @@ First release, for Windows 10 and 11 (64-bit).
 - Commands: `--start`, `--stop`, `--screensaver`, `--quit`, `--debug`.
 - A log file for finding problems, with a detailed mode in Settings.
 
-[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.0.1...v0.1.0

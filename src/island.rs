@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::canvas::{Align, Canvas, Color, Face, Font, BLACK, CAP, WHITE};
 use crate::config::{readable, Config, Motion, SaverKind, AMBER, SAVERS};
+use crate::goo::{Goo, Shape, LAP};
 use crate::rng::Rng;
 use crate::savers::{Now, Place, Saver, Tick, DRIFT_COLORS, MATRIX_COLORS};
 use crate::spring::Spring;
@@ -29,6 +30,8 @@ const ROW: f32 = 44.0;
 const TOP: f32 = 10.0;
 /// Height of one row of screensavers, and of one font in the list.
 const THUMB: f32 = 99.0;
+/// Lines of pictures below the first one.
+const LINES: f32 = ((SAVERS - 1) / 3) as f32;
 const LINE: f32 = 38.0;
 /// How visible the island is while hidden. The eye cannot see it, so neither the strip nor its glow
 /// can wear an OLED screen, but it is not zero, because then Windows would not let the mouse touch it.
@@ -169,13 +172,43 @@ struct Fade {
     wait: f32,
 }
 
-/// An idle animation under way. The island ends it in another place than it began.
+/// Where the resting island keeps its lights. It stays in the exact centre of the top edge, which
+/// would wear an OLED screen if its eye and text always lit the same pixels. So they swap sides
+/// and change height every time, and only return to the same place after ten times.
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+struct Spot {
+    flip: bool,
+    turn: usize,
+}
+
+const HEIGHTS: [f32; 5] = [0.0, 5.0, 2.0, 8.0, 3.5];
+
+impl Spot {
+    fn next(self) -> Spot {
+        Spot { flip: !self.flip, turn: (self.turn + 1) % HEIGHTS.len() }
+    }
+    fn down(self) -> f32 {
+        HEIGHTS[self.turn]
+    }
+}
+
+/// An idle animation under way. The island ends it with its lights in another place.
 #[derive(Clone, Copy)]
 struct Play {
     began: f64,
     motion: Motion,
-    from: (f32, f32),
-    to: (f32, f32),
+    from: Spot,
+    to: Spot,
+}
+
+impl Play {
+    fn long(&self) -> f64 {
+        if self.motion == Motion::Ooze {
+            LAP
+        } else {
+            PLAY
+        }
+    }
 }
 
 fn smooth(x: f32) -> f32 {
@@ -273,7 +306,9 @@ pub struct Island {
     blink_at: f64,
     open_eye_at: f64,
     nudge_at: f64,
-    nudge: (f32, f32),
+    spot: Spot,
+    /// How far a drag has pulled the island from the centre.
+    tow: Option<f32>,
     play: Option<Play>,
     /// The small scene of an idle animation or its preview.
     scene: Option<(SaverKind, Saver)>,
@@ -391,7 +426,8 @@ impl Island {
             blink_at: 6.0,
             open_eye_at: NEVER,
             nudge_at: EVERY,
-            nudge: (0.0, 0.0),
+            spot: Spot::default(),
+            tow: None,
             play: None,
             scene: None,
             said: String::new(),
@@ -409,7 +445,8 @@ impl Island {
     /// Tells the island how much space its monitor has.
     pub fn set_room(&mut self, w: f32, h: f32) {
         self.room = (w.max(400.0), h.max(200.0));
-        self.cx.snap(self.cfg.across * self.room.0);
+        self.play = None;
+        self.cx.snap(self.room.0 / 2.0);
         self.dirty = true;
     }
 
@@ -417,6 +454,7 @@ impl Island {
     pub fn move_room(&mut self, w: f32, h: f32, cx: f32) {
         self.room = (w.max(400.0), h.max(200.0));
         self.cx.snap(cx);
+        self.tow = Some(cx - self.room.0 / 2.0);
         if let Some(p) = &mut self.press {
             p.home = cx;
             p.from = cx;
@@ -437,22 +475,61 @@ impl Island {
         }
     }
 
-    /// Moves the resting island a little, with its animation when one is chosen.
+    /// Plays the idle animation when one is chosen, and moves the lights of the resting island.
     pub fn stir(&mut self) {
         if self.open || self.hover || self.away || self.moment.is_some() || self.press.is_some() {
             return;
         }
         let motion = self.motion();
-        // Always to the other side, so no letter is lit where one was before.
-        let far = if motion == Motion::Glide { self.rng.range(40.0, 90.0) } else { self.rng.range(12.0, 36.0) };
-        let to = (if self.nudge.0 > 0.0 { -far } else { far }.round(), self.rng.range(0.0, 6.0).round());
+        let to = self.spot.next();
         if motion == Motion::Off || self.calm || self.tuck {
-            self.nudge = to;
+            self.move_lights(to);
         } else {
             self.scene = None;
-            self.play = Some(Play { began: self.t, motion, from: self.nudge, to });
+            self.play = Some(Play { began: self.t, motion, from: self.spot, to });
         }
         self.dirty = true;
+    }
+
+    fn move_lights(&mut self, to: Spot) {
+        if self.spot != to {
+            self.spot = to;
+            // The text fades in at its new place while the eye crosses over.
+            for m in [Mode::RestOff, Mode::RestOn] {
+                self.fades[m as usize] = Fade { a: 0.0, wait: 0.2 };
+            }
+        }
+    }
+
+    /// The lap around the screen that is under way, and how old it is.
+    fn lap(&self) -> Option<(Goo, f64)> {
+        let p = self.play.filter(|p| p.motion == Motion::Ooze)?;
+        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip };
+        Some((goo, self.t - p.began))
+    }
+    pub fn lapping(&self) -> bool {
+        self.lap().is_some()
+    }
+
+    /// The part of the monitor to draw on, as x, y, width and height.
+    pub fn frame(&self) -> [f32; 4] {
+        if let Some((g, age)) = self.lap() {
+            return g.shape(age).bounds(self.room);
+        }
+        let (w, h) = (self.w.x.max(20.0), self.h.x.max(4.0));
+        [self.cx.x - w / 2.0, self.y.x, w, h]
+    }
+
+    /// The mouse came to where the island belongs while it was out on its lap, so it is back at once.
+    pub fn recall(&mut self) {
+        if let Some(p) = self.play {
+            self.rest();
+            self.move_lights(p.to);
+        }
+    }
+    /// Whether a point of the monitor is where the resting island belongs.
+    pub fn at_home(&self, x: f32, y: f32) -> bool {
+        (x - self.room.0 / 2.0).abs() < self.w.to / 2.0 + 10.0 && (0.0..TOP + self.h.to + 10.0).contains(&y)
     }
 
     fn font_name(&mut self, saver: bool) -> &mut String {
@@ -577,6 +654,10 @@ impl Island {
 
     /// Un-dims, and cancels any plan to dim or hide.
     pub fn wake(&mut self) {
+        if self.lapping() {
+            // It was somewhere along the edge, so it comes out of the top again.
+            (self.w.x, self.h.x, self.y.x) = (34.0, 14.0, -8.0);
+        }
         self.play = None;
         self.dim = false;
         self.tuck = false;
@@ -772,12 +853,8 @@ impl Island {
         if let Some((s, r)) = slid {
             self.slide(s, 0.05 + 0.95 * ((p.0 - r[0]) / r[2]).clamp(0.0, 1.0));
         }
-        if let Some(mut c) = drag {
-            if (c - self.room.0 / 2.0).abs() < 28.0 {
-                c = self.room.0 / 2.0;
-            }
-            self.nudge = (0.0, 0.0);
-            self.cfg.across = (c / self.room.0).clamp(0.0, 1.0);
+        if let Some(c) = drag {
+            self.tow = Some(c - self.room.0 / 2.0);
             self.dirty = true;
         }
         if self.on && !self.calm {
@@ -809,6 +886,7 @@ impl Island {
     pub fn pointer_up(&mut self, p: (f32, f32)) {
         let Some(pr) = self.press.take() else { return };
         self.redraw = true;
+        self.let_go();
         if pr.dragging {
             self.fx.push(Fx::Save);
         } else if let Some(Act::Slide(_)) = pr.act {
@@ -822,6 +900,12 @@ impl Island {
 
     pub fn pointer_cancel(&mut self) {
         self.press = None;
+        self.let_go();
+    }
+    /// After a drag, which chooses the monitor, it returns to the centre.
+    fn let_go(&mut self) {
+        self.tow = None;
+        self.dirty = true;
     }
 
     pub fn wheel(&mut self, notches: f32) {
@@ -949,15 +1033,18 @@ impl Island {
         }
         if let Some(p) = self.play {
             let age = t - p.began;
-            if age >= PLAY {
+            if age >= p.long() {
+                if let Some((g, _)) = self.lap() {
+                    // The springs carry on where the drop stops.
+                    let [w, h, y] = g.landing();
+                    ((self.w.x, self.w.v), (self.h.x, self.h.v), (self.y.x, self.y.v)) = (w, h, y);
+                    self.fades[self.mode() as usize] = Fade { a: 1.0, wait: 0.0 };
+                }
                 self.play = None;
                 self.scene = None;
-                self.nudge = p.to;
-            } else if p.motion == Motion::Glide {
-                let k = smooth((age / PLAY) as f32);
-                self.nudge = (p.from.0 + (p.to.0 - p.from.0) * k, p.from.1 + (p.to.1 - p.from.1) * k);
-            } else if age > PLAY / 2.0 {
-                self.nudge = p.to;
+                self.spot = p.to;
+            } else if age > p.long() / 2.0 {
+                self.move_lights(p.to);
             }
             self.dirty = true;
         }
@@ -1003,7 +1090,7 @@ impl Island {
     /// Advances all motion. Returns true while anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
         let calm = self.calm;
-        let mut busy = false;
+        let mut busy = self.lapping();
         for (i, s) in self.springs().into_iter().enumerate() {
             // Reduced motion keeps gentle fades (alpha and glow) and drops movement.
             if calm && i != 4 && i != 5 {
@@ -1059,7 +1146,7 @@ impl Island {
 
     fn panel_height(&self, v: View) -> f32 {
         match v {
-            View::Main => 382.0 + 2.0 * THUMB + if self.cfg.duration < 0 { 40.0 } else { 0.0 } + if self.warns() { 22.0 } else { 0.0 },
+            View::Main => 382.0 + LINES * THUMB + if self.cfg.duration < 0 { 40.0 } else { 0.0 } + if self.warns() { 22.0 } else { 0.0 },
             View::Options => {
                 let rows = match self.cfg.saver {
                     SaverKind::Matrix => 10.0,
@@ -1117,12 +1204,11 @@ impl Island {
         };
         let rest = matches!(m, Mode::RestOff | Mode::RestOn);
         let tucked = self.tuck && rest;
-        let panel = m == Mode::Panel;
         let (ex, ey, mut es) = match m {
             Mode::Panel => (42.0, 42.0, if self.view == View::Main { 1.65 } else { 0.0 }),
             Mode::Moment => (w / 2.0, 33.0, 1.7),
-            Mode::RestOff => (w / 2.0, h / 2.0, 0.8),
-            Mode::RestOn => (20.0, h / 2.0, 0.8),
+            Mode::RestOff => (w / 2.0 + if self.spot.flip { 10.0 } else { -10.0 }, h / 2.0, 0.8),
+            Mode::RestOn => (if self.spot.flip { w - 20.0 } else { 20.0 }, h / 2.0, 0.8),
             _ => (26.0, h / 2.0, 0.98),
         };
         let play = self.play.filter(|_| rest && !tucked).map(|p| (p.motion, self.t - p.began));
@@ -1144,13 +1230,13 @@ impl Island {
         (self.ex.to, self.ey.to) = if tucked { (w / 2.0, h / 2.0) } else { (ex, ey) };
         self.es.to = if tucked { 0.0 } else { es };
         let lim = w / 2.0 + 8.0;
-        self.cx.to = (self.cfg.across * self.room.0 + self.nudge.0).clamp(lim, (self.room.0 - lim).max(lim));
+        self.cx.to = (self.room.0 / 2.0 + self.tow.unwrap_or(0.0)).clamp(lim, (self.room.0 - lim).max(lim));
         self.y.to = if self.away {
             -14.0
         } else if tucked {
             0.0
         } else {
-            TOP + if panel { 0.0 } else { self.nudge.1 }
+            TOP + if rest { self.spot.down() } else { 0.0 }
         };
         self.a.to = if self.away {
             0.0
@@ -1158,10 +1244,10 @@ impl Island {
             UNSEEN
         } else if self.dim && rest {
             // Bright enough to enjoy while it moves.
-            if play.is_some() {
-                0.85
-            } else {
-                0.45
+            match play {
+                Some((Motion::Ooze, _)) => 1.0,
+                Some(_) => 0.85,
+                None => 0.45,
             }
         } else {
             1.0
@@ -1169,25 +1255,23 @@ impl Island {
         if self.open_eye_at == NEVER {
             self.lid.to = self.on as u8 as f32;
         }
-        // While choosing a colour the glow shows it, even when switched off.
-        self.glow.to = if self.on || self.open && self.view == View::Settings { 0.5 } else { 0.0 };
+        // While choosing a colour the glow shows it, even when switched off. At rest it goes out, as it
+        // would light a ring around the same place for hours.
+        let ring = !(self.dim && rest);
+        self.glow.to = if self.on && ring || self.open && self.view == View::Settings { 0.5 } else { 0.0 };
         if !self.hover && !self.open {
             (self.px.to, self.py.to) = (0.0, 0.0);
-            match play {
-                Some((Motion::Look, age)) => {
-                    let (at, open) = gaze(age);
-                    (self.px.to, self.py.to) = at;
-                    // Asleep, it only peeks.
-                    self.lid.to = if self.on {
-                        open
-                    } else if age < PLAY - 1.0 {
-                        open * 0.6
-                    } else {
-                        0.0
-                    };
-                }
-                Some((Motion::Glide, _)) => self.px.to = if self.play.is_some_and(|p| p.to.0 > p.from.0) { 2.6 } else { -2.6 },
-                _ => {}
+            if let Some((Motion::Look, age)) = play {
+                let (at, open) = gaze(age);
+                (self.px.to, self.py.to) = at;
+                // Asleep, it only peeks.
+                self.lid.to = if self.on {
+                    open
+                } else if age < PLAY - 1.0 {
+                    open * 0.6
+                } else {
+                    0.0
+                };
             }
         }
     }
@@ -1198,6 +1282,14 @@ impl Island {
         let accent = self.accent();
         self.widgets.clear();
         self.field = None;
+        if let Some((g, age)) = self.lap() {
+            let s = g.shape(age);
+            let [x, y, ..] = s.bounds(self.room);
+            c.push_look(-x, -y, 1.0, 0.0, 1.0);
+            self.draw_lap(c, &s, age, 0.4, |i, c| i.draw_pill(c, i.mode(), false));
+            c.pop();
+            return;
+        }
         let (w, h) = (self.w.x.max(20.0), self.h.x.max(4.0));
         let radius = (h / 2.0).min(34.0);
         c.round(0.0, 0.0, w, h, radius, BLACK, 1.0);
@@ -1212,7 +1304,7 @@ impl Island {
             let ease = 1.0 - (1.0 - a).powi(3);
             // An idle animation takes the place of the timer.
             let hush = match self.play {
-                Some(p) if matches!(m, Mode::RestOff | Mode::RestOn) && !matches!(p.motion, Motion::Glide | Motion::Look) => 1.0 - veil(self.t - p.began),
+                Some(p) if matches!(m, Mode::RestOff | Mode::RestOn) && p.motion != Motion::Look => 1.0 - veil(self.t - p.began),
                 _ => 1.0,
             };
             c.push_look(0.0, 0.0, if self.calm { 1.0 } else { 0.95 + 0.05 * ease }, w / 2.0, a * a * (3.0 - 2.0 * a) * hush);
@@ -1243,6 +1335,32 @@ impl Island {
         if self.open || self.play.is_some() {
             self.pictured = self.t;
         }
+    }
+
+    /// The drop with its eye, and with the words of the island while it is still one.
+    fn draw_lap(&mut self, c: &mut dyn Canvas, s: &Shape, age: f64, sheen: f32, words: impl FnOnce(&mut Self, &mut dyn Canvas)) {
+        let accent = self.accent();
+        // The outline comes and goes with the drop, as the island has none.
+        let sheen = sheen * smooth((age / 0.5).min((LAP - age) / 0.4) as f32);
+        s.draw(c, accent, sheen);
+        let (x, y, zoom, goo) = s.eye;
+        let (mut at, mut open, mut size) = ((x, y), 1.0, zoom);
+        if self.open {
+            // In the preview it is always awake.
+        } else {
+            open = self.lid.x.clamp(0.0, 1.08) * (1.0 - goo) + goo * if self.on { 0.95 } else { 0.42 };
+        }
+        if let Some([px, py, ..]) = s.pill {
+            let home = if self.open { (px + 20.0, py + 15.0) } else { (px + self.ex.x, py + self.ey.x) };
+            at = (home.0 + (x - home.0) * goo, home.1 + (y - home.1) * goo);
+            size = 0.8 + (zoom - 0.8) * goo;
+            if s.words > 0.0 {
+                c.push_look(px, py, 1.0, 0.0, s.words);
+                words(self, c);
+                c.pop();
+            }
+        }
+        c.eye(at.0, at.1, size, open, s.look, SLEEPY.mix(accent, open.min(1.0)));
     }
 
     /// A tiny version of a screensaver, for the island itself.
@@ -1281,7 +1399,7 @@ impl Island {
         match m {
             Mode::RestOff | Mode::RestOn => {
                 if m == Mode::RestOn {
-                    c.text(&self.mini(), MINI, 37.0, base(15.0, MINI), Align::Left, accent, 1.0);
+                    c.text(&self.mini(), MINI, if self.spot.flip { 14.0 } else { 37.0 }, base(15.0, MINI), Align::Left, accent, 1.0);
                 }
                 let (w, h) = (self.w.to, self.h.to);
                 self.add(rec, [0.0, 0.0, w, h], Act::Open);
@@ -1513,7 +1631,7 @@ impl Island {
             }
             c.label(k.name(), Font::ui(13.0, 500), x + 54.0, y + 82.0, if sel || over { INK } else { DIM }, 1.0);
         }
-        y += 105.0 + 2.0 * THUMB;
+        y += 105.0 + LINES * THUMB;
         let name = format!("{} options", self.cfg.saver.name());
         self.button(c, rec, [PAD, y, 167.0, 36.0], &name, BOLD, WELL, WELL2, INK, Act::Options);
         self.button(c, rec, [PAD + 177.0, y, 167.0, 36.0], "Start now", BOLD, WELL, WELL2, INK, Act::SaverNow);
@@ -1625,6 +1743,8 @@ impl Island {
                     SaverKind::Summer => "Gulls and fireflies",
                     SaverKind::Fall => "Leaves",
                     SaverKind::LastLight => "Wreckage",
+                    SaverKind::PixelTown => "People",
+                    SaverKind::BlockWorld => "People and animals",
                     _ => "Snow",
                 };
                 for (name, s) in [("Speed", Slide::SceneSpeed), (amount, Slide::SceneAmount), ("Brightness", Slide::SceneBright)] {
@@ -1693,7 +1813,8 @@ impl Island {
         // The island as it will look, playing over and over.
         let motion = self.motion();
         let still = self.calm || motion == Motion::Off;
-        let age = if still { 0.0 } else { (self.t - self.shown).rem_euclid(PLAY + 1.4) };
+        let long = if motion == Motion::Ooze { LAP } else { PLAY };
+        let age = if still { 0.0 } else { (self.t - self.shown).rem_euclid(long + 1.4) };
         let k = if age < PLAY { veil(age) } else { 0.0 };
         let (rw, rh) = (84.0, 30.0);
         let (to, hush) = match motion {
@@ -1702,11 +1823,20 @@ impl Island {
             _ => ((rw, rh), 1.0),
         };
         let (w, h) = (rw + (to.0 - rw) * k, rh + (to.1 - rh) * k);
-        let shift = if motion == Motion::Glide { 60.0 * (smooth((age / PLAY) as f32) * std::f32::consts::TAU).sin() } else { 0.0 };
         c.round(PAD, 66.0, INNER, 68.0, 16.0, WELL2, 1.0);
-        let (x, y) = (PANEL / 2.0 + shift - w / 2.0, 100.0 - h / 2.0);
-        c.round(x, y, w, h, h / 2.0, BLACK, 1.0);
-        if hush > 0.0 {
+        let (x, y) = (PANEL / 2.0 - w / 2.0, 100.0 - h / 2.0);
+        let lap = motion == Motion::Ooze && !still && age < LAP;
+        if lap {
+            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false };
+            c.push(PAD, 66.0, INNER, 68.0, 16.0);
+            self.draw_lap(c, &goo.shape(age), age, 0.7, |_, c| {
+                c.text("1 h", MINI, 40.0, 15.0 + MINI.size * CAP / 2.0, Align::Left, accent, 1.0);
+            });
+            c.pop();
+        } else {
+            c.round(x, y, w, h, h / 2.0, BLACK, 1.0);
+        }
+        if hush > 0.0 && !lap {
             c.push_look(x + (w - rw) / 2.0, 85.0, 1.0, 0.0, hush);
             let (at, open) = if motion == Motion::Look { gaze(age) } else { ((0.0, 0.0), 1.0) };
             // The eye itself cannot fade, so it shrinks.
@@ -1875,16 +2005,25 @@ mod tests {
                 assert!(!r.i.live(), "it must be still until then");
                 // Look between two animations, not during one.
                 r.run(20.0);
-                let (mut spots, mut wide) = (vec![], 0f32);
-                for _ in 0..4 {
+                let (mut spots, mut wide, mut laps) = (vec![], 0f32, 0);
+                for _ in 0..HEIGHTS.len() * 2 {
                     for _ in 0..EVERY as usize {
                         r.run(1.0);
                         wide = wide.max(r.i.w.x);
+                        laps += r.i.lapping() as i32;
                     }
-                    spots.push(r.i.cx.x);
+                    assert_eq!(r.i.cx.x, 640.0, "{motion:?} left the centre");
+                    spots.push((r.i.ex.x as i32, (r.i.y.x * 2.0) as i32));
                 }
                 r.run(8.0);
-                assert!(spots.windows(2).all(|s| (s[0] - s[1]).abs() > 20.0), "{motion:?} stayed at {spots:?}");
+                // The eye crosses to the other side every time, and lights no place twice in ten.
+                assert!(spots.windows(2).all(|s| (s[0].0 - s[1].0).abs() >= 19), "{motion:?} stayed at {spots:?}");
+                let mut once = spots.clone();
+                once.sort_unstable();
+                once.dedup();
+                assert_eq!(once.len(), spots.len(), "{motion:?} came back too soon: {spots:?}");
+                assert_eq!(laps > 40, motion == Motion::Ooze, "{motion:?} was out for {laps}s");
+                assert_eq!(r.i.glow.x, 0.0, "the ring of light would stay around the island");
                 assert_eq!(wide > 150.0, matches!(motion, Motion::Match | Motion::Scene(_)), "{motion:?} grew to {wide}");
                 assert_eq!(r.i.a.x, 0.45, "it should be dim again afterwards");
                 assert!(!r.i.live() && r.i.scene.is_none());
@@ -1896,7 +2035,13 @@ mod tests {
     fn touching_the_island_ends_its_animation() {
         let mut r = Rig::new();
         r.run(EVERY + 1.0);
-        assert!(r.i.play.is_some());
+        assert!(r.i.lapping());
+        assert!(!r.i.at_home(20.0, 5.0) && r.i.at_home(640.0, 5.0));
+        r.i.recall();
+        r.run(0.1);
+        assert!(!r.i.lapping());
+        let f = r.i.frame();
+        assert!((f[0] + f[2] / 2.0 - 640.0).abs() < 0.01, "it must be back in the centre at once");
         r.hover();
         assert!(r.i.play.is_none());
         r.click(Act::Start);
@@ -1906,6 +2051,7 @@ mod tests {
     #[test]
     fn animations_follow_the_screensaver_until_one_is_chosen() {
         let mut r = Rig::new();
+        r.i.cfg.motion = Motion::Match;
         r.i.cfg.saver = SaverKind::Winter;
         assert_eq!(r.i.motion(), Motion::Scene(SaverKind::Winter));
         r.i.set_room(1280.0, 1000.0);
@@ -2099,10 +2245,11 @@ mod tests {
             r.i.pointer_move(p, x);
             r.run(0.1);
         }
+        assert!(r.i.cx.x < 600.0, "it must follow the mouse");
         r.i.pointer_up(p);
         r.run(1.0);
         assert!(!r.i.on);
-        assert!((r.i.cfg.across - 300.0 / 1280.0).abs() < 0.01);
+        assert!((r.i.cx.x - 640.0).abs() < 1.0, "it must return to the centre");
         assert_eq!(r.fx(), [Fx::Save]);
     }
 
