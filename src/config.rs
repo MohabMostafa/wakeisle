@@ -52,7 +52,7 @@ pub enum Motion {
     /// The scene of whichever screensaver is chosen.
     Match,
     Off,
-    /// A lap around the edges of the screen as a black drop.
+    /// Black goo that clings to the top edge and drops back into place.
     Ooze,
     Breathe,
     Look,
@@ -67,7 +67,7 @@ impl Motion {
         match self {
             Motion::Match => "Match the screensaver",
             Motion::Off => "None",
-            Motion::Ooze => "Slide around the screen",
+            Motion::Ooze => "Cling to the top edge",
             Motion::Breathe => "Breathe",
             Motion::Look => "Look around",
             Motion::Scene(k) => k.name(),
@@ -75,7 +75,7 @@ impl Motion {
     }
     fn key(self) -> &'static str {
         match self {
-            // "match" was saved for everyone before 0.3.0, chosen or not, and now means the lap.
+            // "match" was saved for everyone before 0.3.0, chosen or not, and now means the goo.
             Motion::Match => "screensaver",
             Motion::Off => "none",
             Motion::Ooze => "ooze",

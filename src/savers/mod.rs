@@ -8,6 +8,7 @@ mod blocks;
 mod christmas;
 mod floating;
 mod globe;
+mod lands;
 mod lastlight;
 mod matrix;
 mod scene;

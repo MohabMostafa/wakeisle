@@ -86,7 +86,7 @@ impl Pace {
     /// On a slow PC the next pictures get coarser, so that the screensaver stays smooth and light.
     pub fn spent(&mut self, began: std::time::Instant) {
         self.cost += (began.elapsed().as_secs_f32() * 1000.0 - self.cost) * 0.05;
-        if self.cost > 20.0 && self.coarse < 3 {
+        if self.cost > 23.0 && self.coarse < 3 {
             self.coarse += 1;
             self.cost *= 0.6;
         }
@@ -219,37 +219,58 @@ mod tests {
 
     #[test]
     fn no_scene_holds_a_light_still() {
+        for kind in SaverKind::ALL.into_iter().skip(SCENE) {
+            holds_no_light(kind);
+        }
+    }
+
+    /// The same for one scene, while working on it: SCENE=LastLight cargo test one_scene -- --ignored
+    #[test]
+    #[ignore = "part of the test above"]
+    fn one_scene_holds_no_light_still() {
+        let name = std::env::var("SCENE").unwrap_or_default();
+        SaverKind::ALL.into_iter().skip(SCENE).filter(|k| format!("{k:?}") == name).for_each(holds_no_light);
+    }
+
+    fn holds_no_light(kind: SaverKind) {
         let now = Now::default();
-        for kind in SaverKind::ALL.into_iter().skip(SCENE + 6) {
-            for (speed, limit) in [(0.5f32, 14.0f32), (0.05, 30.0)] {
-                let mut cfg = Config::default();
-                cfg.scenes[kind.scene().unwrap()].speed = speed;
-                cfg.scenes[kind.scene().unwrap()].bright = 1.0;
-                let mut s = Saver::new(kind, Place::Full, 5);
-                // These two fill the screen, so they have to stay dim as a whole instead.
-                let whole = matches!(kind, SaverKind::PixelTown | SaverKind::BlockWorld);
-                let (w, h) = if whole { (480.0, 270.0) } else { (960.0, 540.0) };
-                let (mut run, mut worst, mut dark, mut all, mut sum) = (vec![], (0f32, 0usize), 0u64, 0u64, 0f64);
-                for f in 0..2400 {
-                    let mut c = Fake::new(w, h);
-                    s.frame(&mut c, &Tick { cfg: &cfg, now: &now, t: f as f64 * 0.1, dt: 0.1, calm: false });
-                    run.resize(c.grid.len(), 0f32);
-                    for (i, (p, r)) in c.grid.iter().zip(run.iter_mut()).enumerate() {
-                        *r = if *p > 0.3 { *r + 0.1 } else { 0.0 };
-                        if *r > worst.0 {
-                            worst = (*r, i);
-                        }
-                        dark += (*p < 0.1) as u64;
-                        sum += *p as f64;
-                        all += 1;
+        for (speed, limit) in [(0.5f32, 14.0f32), (0.05, 30.0)] {
+            let mut cfg = Config::default();
+            cfg.scenes[kind.scene().unwrap()].speed = speed;
+            cfg.scenes[kind.scene().unwrap()].bright = 1.0;
+            let mut s = Saver::new(kind, Place::Full, 5);
+            // These two fill the screen, so they have to stay dim as a whole instead. In Block World the sun
+            // shines for a while, so there it is measured over all lands how long anything bright stays, and
+            // whether all points get about the same light.
+            let whole = matches!(kind, SaverKind::PixelTown | SaverKind::BlockWorld);
+            let sunny = kind == SaverKind::BlockWorld;
+            let (glare, most, frames) = if sunny { (0.55, 0.34, 4000) } else { (0.3, 0.25, 2400) };
+            let mut wear: Vec<f32> = vec![];
+            let (w, h) = if whole { (480.0, 270.0) } else { (960.0, 540.0) };
+            let (mut run, mut worst, mut dark, mut all, mut sum) = (vec![], (0f32, 0usize), 0u64, 0u64, 0f64);
+            for f in 0..frames {
+                let mut c = Fake::new(w, h);
+                s.frame(&mut c, &Tick { cfg: &cfg, now: &now, t: f as f64 * 0.1, dt: 0.1, calm: false });
+                run.resize(c.grid.len(), 0f32);
+                wear.resize(c.grid.len(), 0.0);
+                wear.iter_mut().zip(&c.grid).for_each(|(w, p)| *w += p);
+                for (i, (p, r)) in c.grid.iter().zip(run.iter_mut()).enumerate() {
+                    *r = if *p > glare { *r + 0.1 } else { 0.0 };
+                    if *r > worst.0 {
+                        worst = (*r, i);
                     }
+                    dark += (*p < 0.1) as u64;
+                    sum += *p as f64;
+                    all += 1;
                 }
-                let (nx, i) = (w as usize / 12, worst.1);
-                assert!(worst.0 < limit, "{kind:?} kept a point lit for {:.1}s at speed {speed}, {} x {}", worst.0, i % nx, i / nx);
-                println!("{kind:?} at {speed}: {:.1}s, {}% dark, {:.2} bright", worst.0, dark * 100 / all, sum / all as f64);
-                assert!(whole || dark * 2 > all, "{kind:?} is only {}% dark", dark * 100 / all);
-                assert!(sum / (all as f64) < 0.25, "{kind:?} has a brightness of {:.2}", sum / all as f64);
             }
+            let (nx, i) = (w as usize / 12, worst.1);
+            let top = wear.iter().copied().fold(0.0, f32::max) * wear.len() as f32 / wear.iter().sum::<f32>();
+            assert!(worst.0 < limit, "{kind:?} kept a point lit for {:.1}s at speed {speed}, {} x {}", worst.0, i % nx, i / nx);
+            println!("{kind:?} at {speed}: {:.1}s, {}% dark, {:.2} bright, the most worn point {:.2}", worst.0, dark * 100 / all, sum / all as f64, top);
+            assert!(!whole || top < 1.5, "{kind:?} wears one point {top:.2} times as much as the others");
+            assert!(whole || dark * 2 > all, "{kind:?} is only {}% dark", dark * 100 / all);
+            assert!(sum / (all as f64) < most, "{kind:?} has a brightness of {:.2}", sum / all as f64);
         }
     }
 

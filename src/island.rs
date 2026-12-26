@@ -181,7 +181,7 @@ struct Spot {
     turn: usize,
 }
 
-const HEIGHTS: [f32; 5] = [0.0, 5.0, 2.0, 8.0, 3.5];
+const HEIGHTS: [f32; 10] = [0.0, 5.0, 2.0, 8.0, 3.5, 9.0, 1.0, 6.0, 4.2, 7.0];
 
 impl Spot {
     fn next(self) -> Spot {
@@ -501,26 +501,26 @@ impl Island {
         }
     }
 
-    /// The lap around the screen that is under way, and how old it is.
-    fn lap(&self) -> Option<(Goo, f64)> {
+    /// The goo at the top edge, while it is on its way, and how old it is.
+    fn goo(&self) -> Option<(Goo, f64)> {
         let p = self.play.filter(|p| p.motion == Motion::Ooze)?;
-        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip };
+        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip, turn: p.to.turn };
         Some((goo, self.t - p.began))
     }
-    pub fn lapping(&self) -> bool {
-        self.lap().is_some()
+    pub fn loose(&self) -> bool {
+        self.goo().is_some()
     }
 
     /// The part of the monitor to draw on, as x, y, width and height.
     pub fn frame(&self) -> [f32; 4] {
-        if let Some((g, age)) = self.lap() {
+        if let Some((g, age)) = self.goo() {
             return g.shape(age).bounds(self.room);
         }
         let (w, h) = (self.w.x.max(20.0), self.h.x.max(4.0));
         [self.cx.x - w / 2.0, self.y.x, w, h]
     }
 
-    /// The mouse came to where the island belongs while it was out on its lap, so it is back at once.
+    /// The mouse came to where the island belongs while it was at the edge, so it is back at once.
     pub fn recall(&mut self) {
         if let Some(p) = self.play {
             self.rest();
@@ -654,7 +654,7 @@ impl Island {
 
     /// Un-dims, and cancels any plan to dim or hide.
     pub fn wake(&mut self) {
-        if self.lapping() {
+        if self.loose() {
             // It was somewhere along the edge, so it comes out of the top again.
             (self.w.x, self.h.x, self.y.x) = (34.0, 14.0, -8.0);
         }
@@ -1034,8 +1034,8 @@ impl Island {
         if let Some(p) = self.play {
             let age = t - p.began;
             if age >= p.long() {
-                if let Some((g, _)) = self.lap() {
-                    // The springs carry on where the drop stops.
+                if let Some((g, _)) = self.goo() {
+                    // The springs carry on where the goo stops.
                     let [w, h, y] = g.landing();
                     ((self.w.x, self.w.v), (self.h.x, self.h.v), (self.y.x, self.y.v)) = (w, h, y);
                     self.fades[self.mode() as usize] = Fade { a: 1.0, wait: 0.0 };
@@ -1090,7 +1090,7 @@ impl Island {
     /// Advances all motion. Returns true while anything still moves.
     pub fn step(&mut self, dt: f32) -> bool {
         let calm = self.calm;
-        let mut busy = self.lapping();
+        let mut busy = self.loose();
         for (i, s) in self.springs().into_iter().enumerate() {
             // Reduced motion keeps gentle fades (alpha and glow) and drops movement.
             if calm && i != 4 && i != 5 {
@@ -1184,7 +1184,8 @@ impl Island {
         }
         let m = self.mode();
         let (mut w, mut h) = match m {
-            Mode::RestOff => (58.0, 30.0),
+            // Only the closed eye, with the same space on both sides.
+            Mode::RestOff => (46.0, 30.0),
             Mode::RestOn => (37.0 + c.measure(&Self::steady(&self.mini()), MINI) + 14.0, 30.0),
             Mode::HoverOff => (47.0 + c.measure("Keep me awake", PILL) + 12.0 + 37.0, 44.0),
             Mode::HoverOn => (47.0 + c.measure(&Self::steady(&hms(self.seconds())), PILL) + 14.0 + c.measure("Stop", BOLD) + 28.0 + 4.0 + 37.0, 44.0),
@@ -1207,7 +1208,7 @@ impl Island {
         let (ex, ey, mut es) = match m {
             Mode::Panel => (42.0, 42.0, if self.view == View::Main { 1.65 } else { 0.0 }),
             Mode::Moment => (w / 2.0, 33.0, 1.7),
-            Mode::RestOff => (w / 2.0 + if self.spot.flip { 10.0 } else { -10.0 }, h / 2.0, 0.8),
+            Mode::RestOff => (w / 2.0, h / 2.0, 0.8),
             Mode::RestOn => (if self.spot.flip { w - 20.0 } else { 20.0 }, h / 2.0, 0.8),
             _ => (26.0, h / 2.0, 0.98),
         };
@@ -1282,11 +1283,11 @@ impl Island {
         let accent = self.accent();
         self.widgets.clear();
         self.field = None;
-        if let Some((g, age)) = self.lap() {
+        if let Some((g, age)) = self.goo() {
             let s = g.shape(age);
             let [x, y, ..] = s.bounds(self.room);
             c.push_look(-x, -y, 1.0, 0.0, 1.0);
-            self.draw_lap(c, &s, age, 0.4, |i, c| i.draw_pill(c, i.mode(), false));
+            self.draw_goo(c, &s, age, 0.4, |i, c| i.draw_pill(c, i.mode(), false));
             c.pop();
             return;
         }
@@ -1337,10 +1338,10 @@ impl Island {
         }
     }
 
-    /// The drop with its eye, and with the words of the island while it is still one.
-    fn draw_lap(&mut self, c: &mut dyn Canvas, s: &Shape, age: f64, sheen: f32, words: impl FnOnce(&mut Self, &mut dyn Canvas)) {
+    /// The goo with its eye, and with the words of the island while it is still one.
+    fn draw_goo(&mut self, c: &mut dyn Canvas, s: &Shape, age: f64, sheen: f32, words: impl FnOnce(&mut Self, &mut dyn Canvas)) {
         let accent = self.accent();
-        // The outline comes and goes with the drop, as the island has none.
+        // The outline comes and goes with the goo, as the island has none.
         let sheen = sheen * smooth((age / 0.5).min((LAP - age) / 0.4) as f32);
         s.draw(c, accent, sheen);
         let (x, y, zoom, goo) = s.eye;
@@ -1350,6 +1351,7 @@ impl Island {
         } else {
             open = self.lid.x.clamp(0.0, 1.08) * (1.0 - goo) + goo * if self.on { 0.95 } else { 0.42 };
         }
+        open *= s.lid;
         if let Some([px, py, ..]) = s.pill {
             let home = if self.open { (px + 20.0, py + 15.0) } else { (px + self.ex.x, py + self.ey.x) };
             at = (home.0 + (x - home.0) * goo, home.1 + (y - home.1) * goo);
@@ -1825,18 +1827,18 @@ impl Island {
         let (w, h) = (rw + (to.0 - rw) * k, rh + (to.1 - rh) * k);
         c.round(PAD, 66.0, INNER, 68.0, 16.0, WELL2, 1.0);
         let (x, y) = (PANEL / 2.0 - w / 2.0, 100.0 - h / 2.0);
-        let lap = motion == Motion::Ooze && !still && age < LAP;
-        if lap {
-            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false };
+        let gooey = motion == Motion::Ooze && !still && age < LAP;
+        if gooey {
+            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false, turn: 0 };
             c.push(PAD, 66.0, INNER, 68.0, 16.0);
-            self.draw_lap(c, &goo.shape(age), age, 0.7, |_, c| {
+            self.draw_goo(c, &goo.shape(age), age, 0.7, |_, c| {
                 c.text("1 h", MINI, 40.0, 15.0 + MINI.size * CAP / 2.0, Align::Left, accent, 1.0);
             });
             c.pop();
         } else {
             c.round(x, y, w, h, h / 2.0, BLACK, 1.0);
         }
-        if hush > 0.0 && !lap {
+        if hush > 0.0 && !gooey {
             c.push_look(x + (w - rw) / 2.0, 85.0, 1.0, 0.0, hush);
             let (at, open) = if motion == Motion::Look { gaze(age) } else { ((0.0, 0.0), 1.0) };
             // The eye itself cannot fade, so it shrinks.
@@ -2005,24 +2007,25 @@ mod tests {
                 assert!(!r.i.live(), "it must be still until then");
                 // Look between two animations, not during one.
                 r.run(20.0);
-                let (mut spots, mut wide, mut laps) = (vec![], 0f32, 0);
-                for _ in 0..HEIGHTS.len() * 2 {
+                let (mut spots, mut wide, mut out) = (vec![], 0f32, 0);
+                for _ in 0..HEIGHTS.len() {
                     for _ in 0..EVERY as usize {
                         r.run(1.0);
                         wide = wide.max(r.i.w.x);
-                        laps += r.i.lapping() as i32;
+                        out += r.i.loose() as i32;
                     }
                     assert_eq!(r.i.cx.x, 640.0, "{motion:?} left the centre");
                     spots.push((r.i.ex.x as i32, (r.i.y.x * 2.0) as i32));
                 }
                 r.run(8.0);
-                // The eye crosses to the other side every time, and lights no place twice in ten.
-                assert!(spots.windows(2).all(|s| (s[0].0 - s[1].0).abs() >= 19), "{motion:?} stayed at {spots:?}");
+                // The open eye crosses to the other side every time, and lights no place twice in ten.
+                // The closed one always has the same space on both sides.
+                assert!(spots.windows(2).all(|s| if on { (s[0].0 - s[1].0).abs() >= 19 } else { s[0].0 == 23 }), "{motion:?} stayed at {spots:?}");
                 let mut once = spots.clone();
                 once.sort_unstable();
                 once.dedup();
                 assert_eq!(once.len(), spots.len(), "{motion:?} came back too soon: {spots:?}");
-                assert_eq!(laps > 40, motion == Motion::Ooze, "{motion:?} was out for {laps}s");
+                assert_eq!(out > 40, motion == Motion::Ooze, "{motion:?} was out for {out}s");
                 assert_eq!(r.i.glow.x, 0.0, "the ring of light would stay around the island");
                 assert_eq!(wide > 150.0, matches!(motion, Motion::Match | Motion::Scene(_)), "{motion:?} grew to {wide}");
                 assert_eq!(r.i.a.x, 0.45, "it should be dim again afterwards");
@@ -2035,11 +2038,11 @@ mod tests {
     fn touching_the_island_ends_its_animation() {
         let mut r = Rig::new();
         r.run(EVERY + 1.0);
-        assert!(r.i.lapping());
+        assert!(r.i.loose());
         assert!(!r.i.at_home(20.0, 5.0) && r.i.at_home(640.0, 5.0));
         r.i.recall();
         r.run(0.1);
-        assert!(!r.i.lapping());
+        assert!(!r.i.loose());
         let f = r.i.frame();
         assert!((f[0] + f[2] / 2.0 - 640.0).abs() < 0.01, "it must be back in the centre at once");
         r.hover();

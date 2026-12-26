@@ -1,26 +1,28 @@
-//! The lap of the resting island: it sinks into the top edge of the screen, slides around all four
-//! edges as one smooth black drop, falls where it began and is an island again.
+//! The idle animation of the resting island: it shoots strands at the top edge of the screen, pulls
+//! itself up, clings there as living black goo that feels its way around, and then drops back into
+//! place as an island.
 //!
-//! Black pixels are switched off on an OLED screen, so the drop rests every pixel it covers. The
-//! only light it carries, its thin outline and its eye, moves along with it.
+//! Black pixels are switched off on an OLED screen, so the goo rests every pixel it covers. The
+//! only light it carries, a thin outline, a few wet glints and its eye, keeps moving.
 
-use crate::canvas::{Canvas, Color, BLACK};
+use std::collections::HashMap;
 
-/// How long each part takes, in seconds.
-const SINK: f64 = 0.7;
-const RUN: f64 = 4.8;
-const FALL: f64 = 0.45;
-const SETTLE: f64 = 0.45;
-pub const LAP: f64 = SINK + RUN + FALL + SETTLE;
-/// How far the back is behind the front, as a share of the run. It makes the drop longer at speed.
-const LAG: f32 = 0.022;
-/// Length and thickness of the drop when it is slow.
-const LONG: f32 = 124.0;
-const THICK: f32 = 17.0;
+use crate::canvas::{Canvas, Color, BLACK, WHITE};
+
+/// The moments of it, in seconds: strands fly, it is pulled up, it hits the edge, it clings, it
+/// gathers, it lets go, it is caught by its own weight, and it is an island again.
+const PULL: f32 = 0.26;
+const SPLAT: f32 = 0.6;
+const CLING: f32 = 0.95;
+const GATHER: f32 = 3.2;
+const DROP: f32 = 3.95;
+const LAND: f32 = 4.33;
+const END: f32 = 5.8;
+pub const LAP: f64 = END as f64;
 
 type P = (f32, f32);
 
-/// One lap: the space it runs around, and the island it comes from and turns back into.
+/// One time: the space it has, and the island it comes from and turns back into.
 #[derive(Clone, Copy, Debug)]
 pub struct Goo {
     pub room: P,
@@ -29,23 +31,41 @@ pub struct Goo {
     pub top: (f32, f32),
     /// 1 on the screen, less in the small preview.
     pub size: f32,
-    /// Runs the other way around.
+    /// Mirrors it, so that it does not always reach for the same places.
     pub back: bool,
+    pub turn: usize,
+}
+
+/// A strand between two points. It can be thinner in the middle.
+#[derive(Clone, Copy, Debug)]
+struct Rod {
+    a: P,
+    b: P,
+    ra: f32,
+    rb: f32,
+    waist: f32,
+    /// Goes on from the one before it, as part of the same curve.
+    on: bool,
 }
 
 /// What it looks like at one moment.
 #[derive(Default, Debug)]
 pub struct Shape {
-    /// Centre and radius.
-    pub blobs: Vec<(f32, f32, f32)>,
+    /// Swellings of the edge: middle, half width and height.
+    film: Vec<(f32, f32, f32)>,
+    rods: Vec<Rod>,
     /// The part that is still, or again, an island: x, y, width, height.
     pub pill: Option<[f32; 4]>,
+    size: f32,
+    /// The outline of all of it together, as closed loops.
+    loops: Vec<Vec<P>>,
     /// How visible the text of the island is.
     pub words: f32,
-    /// Where the eye sits, how large it is, and how much it belongs to the drop instead of the island.
+    /// Where the eye sits, how large it is, and how much it belongs to the goo instead of the island.
     pub eye: (f32, f32, f32, f32),
-    /// The way it is heading.
+    /// Where it looks, and how far it is open.
     pub look: P,
+    pub lid: f32,
 }
 
 fn smooth(x: f32) -> f32 {
@@ -55,171 +75,337 @@ fn smooth(x: f32) -> f32 {
 fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
-/// How much of the lap is done at a moment of the run. It starts and stops gently.
-fn way(q: f32) -> f32 {
-    let q = q.clamp(0.0, 1.0);
-    mix(q, smooth(q), 0.75)
+/// From 0 to 1 between two moments.
+fn go(t: f32, a: f32, b: f32) -> f32 {
+    smooth((t - a) / (b - a))
+}
+/// From 0 to 1 with a wobble around 1.
+fn wobble(t: f32, fast: f32, calm: f32) -> f32 {
+    1.0 - (-t.max(0.0) * calm).exp() * (t.max(0.0) * fast).cos()
+}
+fn join(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k / 4.0
 }
 
 impl Goo {
-    fn around(&self) -> f32 {
-        2.0 * (self.room.0 + self.room.1)
-    }
-
-    /// The point on the edge at a distance from the middle of the top, and the way into the screen.
-    fn edge(&self, s: f32) -> (P, P) {
-        let (w, h) = self.room;
-        let s = (s + w / 2.0).rem_euclid(self.around());
-        let (p, n) = if s < w {
-            ((s, 0.0), (0.0, 1.0))
-        } else if s < w + h {
-            ((w, s - w), (-1.0, 0.0))
-        } else if s < 2.0 * w + h {
-            ((2.0 * w + h - s, h), (0.0, -1.0))
-        } else {
-            ((0.0, 2.0 * (w + h) - s), (1.0, 0.0))
+    pub fn shape(&self, age: f64) -> Shape {
+        let (t, k) = (age as f32, self.size);
+        let side = if self.back { -1.0 } else { 1.0 };
+        let mid = self.room.0 / 2.0;
+        // A small island makes less goo.
+        let much = (self.pill.0 / (91.0 * k)).clamp(0.72, 1.1);
+        // Drawn around the middle, at full size.
+        let at = |x: f32, y: f32| (mid + x * side * k * much, y * k);
+        let (pw, ph) = (self.pill.0 / k, self.pill.1 / k);
+        let mut o = Shape { size: k, lid: 1.0, ..Shape::default() };
+        let film = |o: &mut Shape, x: f32, wide: f32, tall: f32| {
+            if tall > 0.2 && wide > 1.0 {
+                o.film.push((at(x, 0.0).0, wide * k * much, tall * k));
+            }
         };
-        if self.back {
-            ((w - p.0, p.1), (-n.0, n.1))
-        } else {
-            (p, n)
+        let rod =
+            |o: &mut Shape, a: P, b: P, ra: f32, rb: f32, waist: f32| o.rods.push(Rod { a: at(a.0, a.1), b: at(b.0, b.1), ra: ra * k, rb: rb * k, waist: waist * k, on: false });
+        let set = |o: &mut Shape, y: f32, w: f32, h: f32| o.pill = Some([mid - w * k / 2.0, (y - h / 2.0) * k, w * k, h * k]);
+        let mut eye = (0.0, 11.0);
+
+        if t < CLING {
+            // It ducks, strands shoot up, and they pull it to the edge.
+            let duck = (t / PULL).clamp(0.0, 1.0);
+            let duck = (duck * std::f32::consts::PI).sin();
+            let q = ((t - PULL) / (SPLAT - PULL)).clamp(0.0, 1.0);
+            let rest = self.top.0 / k + ph / 2.0;
+            let y = mix(rest + 3.5 * duck, 1.0, q * q);
+            let gone = go(t, SPLAT, CLING);
+            let (w, h) = (mix(pw * (1.0 + 0.05 * duck), pw * 0.6, smooth(q)) * (1.0 - gone), mix(ph * (1.0 - 0.1 * duck), 24.0, q * q) * (1.0 - gone));
+            if gone < 0.95 {
+                set(&mut o, y, w.max(1.0), h.max(1.0));
+            }
+            for (i, (x, late)) in [(-0.36f32, 0.05f32), (-0.12, 0.0), (0.1, 0.09), (0.38, 0.03)].into_iter().enumerate() {
+                let fly = 1.0 - (1.0 - ((t - late) / 0.17).clamp(0.0, 1.0)).powi(3);
+                if fly <= 0.0 || gone > 0.6 {
+                    continue;
+                }
+                let root = (x * w / much, y - h * 0.32);
+                let tip = (x * pw * 1.75 / much + (i as f32 - 1.5) * 3.0, 0.0);
+                let end = (mix(root.0, tip.0, fly), mix(root.1, tip.1, fly));
+                rod(&mut o, root, end, 4.2, 2.2, 1.7 * (1.0 - q));
+                film(&mut o, tip.0, 13.0 + 8.0 * q, 5.0 * go(t, late + 0.13, late + 0.24) * (1.0 - gone));
+            }
+            eye = (0.0, y.max(11.0 * go(t, PULL, SPLAT)));
+            o.words = 1.0 - go(t, 0.02, 0.22);
         }
-    }
-    /// A point a little way into the screen, which takes the corners in a curve.
-    fn inside(&self, s: f32, deep: f32) -> P {
-        let mut o = (0.0, 0.0);
-        for i in -3..=3 {
-            let ((x, y), n) = self.edge(s + i as f32 * 6.0 * self.size);
-            // The eye is wider than high, so it needs more room at the sides.
-            o = (o.0 + (x + n.0 * deep * 1.12) / 7.0, o.1 + (y + n.1 * deep) / 7.0);
+        let hit = t - SPLAT;
+        if hit > 0.0 && t < LAND + 0.9 {
+            // The goo on the edge: it splashes wide, breathes, and flows back together.
+            let wide = wobble(hit, 9.0, 4.5);
+            let all = go(t, GATHER, DROP - 0.1);
+            let left = 1.0 - all;
+            let off = go(t, DROP, LAND + 0.1);
+            let last = 1.0 - go(t, LAND, LAND + 0.8);
+            let breath = |a: f32, b: f32| (t * a + b).sin();
+            let sway = 10.0 * breath(2.2, 0.0) * go(t, SPLAT, CLING + 0.3) * left;
+            let belly = mix(20.0 + 3.0 * breath(3.7, 0.0), 32.0, all) * (0.35 + 0.65 * wide);
+            film(&mut o, sway, mix(58.0 * (0.4 + 0.6 * wide), 33.0, all) + 10.0 * off, mix(belly, 9.0 + 3.0 * breath(16.0, 0.0) * last, off) * last);
+            film(&mut o, -52.0 * wide * left + sway, 44.0 * (1.0 - 0.6 * all), (10.0 + 2.6 * breath(2.3, 1.0)) * wide * left);
+            film(&mut o, 57.0 * wide * left + sway, 38.0 * (1.0 - 0.6 * all), (8.5 + 2.6 * breath(2.9, 2.6)) * wide * left);
+            film(&mut o, 1.2 * sway, 122.0 * wide * (1.0 - 0.75 * all), 3.6 * left);
+            eye = if all > 0.0 { (sway * (1.0 - all), mix(11.0, 19.0, all)) } else { (sway, mix(eye.1, 10.5, go(t, SPLAT, CLING))) };
+            // Fingers lift off, reach over and hold on further out.
+            for (i, (x, far, from, to)) in
+                [(-70.0f32, 52.0f32, 0.0f32, 1.5f32), (74.0, 46.0, 0.25, 1.75), (-88.0, 66.0, 1.05, 2.15), (84.0, 70.0, 0.95, 2.2), (-46.0, 40.0, 0.6, 1.9)].into_iter().enumerate()
+            {
+                let more = 1.0 + 0.16 * ((i * 7 + self.turn * 5) as f32).sin();
+                let e = go(t, CLING - 0.25 + from, CLING + 0.12 + from) * (1.0 - go(t, CLING - 0.2 + to, CLING + 0.12 + to));
+                if e <= 0.02 {
+                    continue;
+                }
+                let s = x.signum();
+                let (root, tip) = ((x * 0.8 + sway, 4.0), (x + s * far * more * e, 0.0));
+                let lift = (12.0 + 3.0 * (t * 4.0 + i as f32).sin()) * (e * std::f32::consts::PI * 0.6).sin();
+                let on = |u: f32| (mix(root.0, tip.0, u), mix(root.1, tip.1, u) + lift * 4.0 * u * (1.0 - u) * (1.25 - 0.5 * u));
+                for j in 0..7 {
+                    let (u, v) = (j as f32 / 7.0, (j + 1) as f32 / 7.0);
+                    let thick = |u: f32| mix(5.2, 1.5, u.powf(0.6)) * e;
+                    rod(&mut o, on(u), on(v), thick(u), thick(v), 0.0);
+                    o.rods.last_mut().unwrap().on = j > 0;
+                }
+                film(&mut o, tip.0, 13.0, 4.4 * e);
+            }
+            // Drips stretch and are pulled in again.
+            for (x, long, from) in [(-31.0f32, 19.0f32, 0.35f32), (36.0, 24.0, 1.0), (-62.0, 13.0, 1.55)] {
+                let q = (t - CLING - from) / 0.95;
+                if (0.0..1.0).contains(&q) {
+                    let l = long * (q * std::f32::consts::PI).sin().powf(1.4) + 5.0;
+                    let e = (q * 6.0).min((1.0 - q) * 6.0).min(1.0);
+                    rod(&mut o, (x + sway, 2.0), (x + sway, l), 4.0 * e, 3.3 * e, 1.7 * e * (l / 24.0));
+                }
+            }
         }
+        if t >= DROP {
+            // It falls on strands that get thinner and snap, and bounces into shape.
+            let rest = self.top.1 / k + ph / 2.0;
+            let (q, u) = (((t - DROP) / (LAND - DROP)).clamp(0.0, 1.0), (t - LAND).max(0.0));
+            let y = if u > 0.0 { rest + 13.0 * (-u * 5.5).exp() * (u * 12.0).cos() } else { mix(17.0, rest + 13.0, q.powf(1.7)) };
+            let w = if u > 0.0 { mix(27.0, pw, wobble(u, 10.0, 6.0)) } else { mix(23.0, 27.0, q) };
+            let h = if u > 0.0 { mix(29.0, ph, smooth(u / 0.3)) * (1.0 - 0.2 * (-u * 5.0).exp() * (u * 13.0).sin()) } else { mix(23.0, 29.0, q) };
+            // At the very end nothing is left of the wobble.
+            let calm = go(t, END - 0.35, END - 0.02);
+            let (y, w, h) = (mix(y, rest, calm), mix(w, pw, calm), mix(h, ph, calm));
+            set(&mut o, y, w, h);
+            for (x, thick, snap) in [(0.0f32, 7.5f32, 0.2f32), (-11.0, 3.4, 0.05), (12.0, 3.0, 0.12)] {
+                let thin = 1.0 - go(t, DROP, LAND + snap);
+                let (up, low) = ((x * 1.5, 2.0), (x * 0.55 / much, y - h * 0.34));
+                if thin > 0.03 {
+                    let r = thick * thin.powf(0.7) + 0.5;
+                    rod(&mut o, up, low, r + 1.5 * thin, r + 1.0, r * 0.62);
+                } else {
+                    // Both ends spring back.
+                    let s = 1.0 - ((t - LAND - snap) / 0.22).clamp(0.0, 1.0).powf(0.6);
+                    if s > 0.05 {
+                        let gap = (low.1 - up.1) * 0.42 * s;
+                        rod(&mut o, up, (up.0, up.1 + gap), 2.4 * s, 1.7 * s, 0.0);
+                        rod(&mut o, low, (low.0, low.1 - gap * 0.7), 2.2 * s, 1.3 * s, 0.0);
+                    }
+                }
+            }
+            eye = (0.0, y);
+            o.words = go(t, LAND + 0.25, LAND + 0.75);
+        }
+        let own = go(t, PULL * 0.6, SPLAT) * (1.0 - go(t, LAND + 0.12, LAND + 0.7));
+        let (x, y) = at(eye.0, eye.1);
+        o.eye = (x, y, mix(0.8, 0.62, own) * k, own);
+        // It watches its fingers, blinks, and looks down before it jumps.
+        let see = |a: f32, b: f32| go(t, a, a + 0.16) * (1.0 - go(t, b, b + 0.16));
+        let x = -2.6 * see(CLING - 0.1, 1.75) + 2.8 * see(1.95, 2.95);
+        o.look = (x * side, 0.5 * see(CLING, 2.9) + 2.0 * see(3.1, LAND) - 1.8 * see(0.05, SPLAT));
+        o.lid = 1.0 - 0.95 * see(1.72, 1.8) - 0.95 * see(SPLAT - 0.1, SPLAT + 0.06);
+        o.trace();
         o
     }
 
-    /// Where the front and the back are.
-    fn ends(&self, age: f64) -> (f32, f32) {
-        let q = ((age - SINK) / RUN) as f32;
-        let half = LONG * self.size / 2.0;
-        (self.around() * way(q) + half, self.around() * way(q - LAG) - half)
-    }
-
-    /// The island as it falls out of the edge, a little too low, and comes to rest.
-    fn falling(&self, t: f32) -> [f32; 4] {
-        let k = self.size;
-        let rest = self.top.1 + self.pill.1 / 2.0;
-        let (fall, back) = (smooth(t / FALL as f32), smooth((t - FALL as f32) / SETTLE as f32));
-        let y = mix(-4.0 * k, rest + 12.0 * k, fall) - 12.0 * k * back;
-        let wide = smooth((t - FALL as f32 * 0.5) / (FALL as f32 * 0.5 + SETTLE as f32));
-        let (w, h) = (mix(26.0 * k, self.pill.0, wide), mix(26.0 * k, self.pill.1, wide));
-        [self.room.0 / 2.0 - w / 2.0, y - h / 2.0, w, h]
-    }
-
-    /// Size, place and speed with which the island goes on by itself after the lap:
+    /// Size, place and speed with which the island goes on by itself afterwards:
     /// width, height and top, each with its speed.
     pub fn landing(&self) -> [(f32, f32); 3] {
-        let end = (FALL + SETTLE) as f32;
-        let (a, b) = (self.falling(end - 0.004), self.falling(end));
-        [2, 3, 1].map(|i| (b[i], (b[i] - a[i]) / 0.004))
-    }
-
-    pub fn shape(&self, age: f64) -> Shape {
-        let mut o = Shape::default();
-        let (k, mid) = (self.size, self.room.0 / 2.0);
-        let (head, tail) = self.ends(age);
-        let deep = |thick: f32| thick * 0.48;
-        if age < SINK {
-            // The island rises into the edge, which swells to take it in.
-            let q = (age / SINK) as f32;
-            let up = smooth(q);
-            let (w, h) = (mix(self.pill.0, 30.0 * k, up), mix(self.pill.1, 22.0 * k, up));
-            let y = mix(self.top.0, -11.0 * k, up);
-            o.pill = Some([mid - w / 2.0, y, w, h]);
-            self.body(&mut o, head, tail, smooth((q - 0.25) / 0.75));
-            o.words = 1.0 - smooth(q / 0.35);
-            o.eye = (mid, mix(y + h / 2.0, deep(THICK * k), up), 0.55 * k, up);
-            return o;
-        }
-        if age < SINK + RUN {
-            self.body(&mut o, head, tail, 1.0);
-            let at = (head + tail) / 2.0;
-            let (a, b) = (self.inside(at, deep(self.thick(head, tail))), self.inside(at + 2.0, deep(self.thick(head, tail))));
-            let left = (SINK + RUN - age) as f32;
-            let turn = smooth((age - SINK) as f32 / 0.5) * smooth(left / 0.5);
-            o.look = ((b.0 - a.0) * 1.5 * turn, (b.1 - a.1) * 0.85 * turn);
-            o.eye = (a.0, a.1, 0.55 * k, 1.0);
-            return o;
-        }
-        // It lets go of the edge, joined to it for a moment by a neck that gets thinner.
-        let t = (age - SINK - RUN) as f32;
-        let q = t / FALL as f32;
-        let p = self.falling(t);
-        self.body(&mut o, head, tail, 1.0 - smooth(q * 0.95));
-        let (y, thin) = (p[1] + p[3] / 2.0, 11.0 * k * (1.0 - smooth(q * 1.1)));
-        if thin > 0.6 && y > 0.0 {
-            let n = (y / 1.5).ceil().clamp(4.0, 40.0) as usize;
-            for i in 0..=n {
-                let u = i as f32 / n as f32;
-                o.blobs.push((mid, y * u, mix(thin, (thin * 1.5).max(p[3] * 0.4 * u), (2.0 * u - 1.0).abs().powi(3))));
-            }
-        }
-        o.pill = Some(p);
-        let e = smooth(t / (FALL + SETTLE) as f32 * 1.5 - 0.5);
-        o.words = smooth((t - FALL as f32) / SETTLE as f32 * 1.6 - 0.6);
-        o.eye = (mid, y.max(deep(THICK * k)), mix(0.55, 0.8, e) * k, 1.0 - e);
-        o
-    }
-
-    /// The faster it runs, the longer and thinner it gets.
-    fn thick(&self, head: f32, tail: f32) -> f32 {
-        let long = (head - tail).max(1.0) / (LONG * self.size);
-        THICK * self.size * long.max(1.0).powf(-0.2)
-    }
-
-    /// One smooth swelling of the edge, highest in the middle and flat at both ends.
-    fn body(&self, o: &mut Shape, head: f32, tail: f32, amount: f32) {
-        let (long, thick) = (head - tail, self.thick(head, tail) * amount);
-        let n = (long / (2.0 * self.size)).ceil().max(8.0) as usize;
-        for i in 0..=n {
-            let u = i as f32 / n as f32;
-            let r = thick * (0.5 - 0.5 * (u * std::f32::consts::TAU).cos()).powf(0.85);
-            if r > 0.4 {
-                let ((x, y), _) = self.edge(tail + long * u);
-                o.blobs.push((x, y, r));
-            }
-        }
+        [(self.pill.0, 0.0), (self.pill.1, 0.0), (self.top.1, 0.0)]
     }
 }
 
 impl Shape {
+    /// How far the swelling of the edge hangs down at a place.
+    fn hang(&self, x: f32) -> f32 {
+        let one = |(m, wide, high): &(f32, f32, f32)| {
+            let u = ((x - m) / wide).clamp(-1.0, 1.0);
+            high * (1.0 - u * u).powi(2)
+        };
+        self.film.iter().map(|f| one(f).powi(2)).sum::<f32>().sqrt()
+    }
+
+    /// Distance to the surface of all parts, melted together. Negative inside.
+    fn far(&self, (x, y): P, tall: f32, strands: &[(&[Rod], [f32; 4])]) -> f32 {
+        let k = self.size;
+        let mut d = 60.0 * k;
+        for (rods, b) in strands {
+            // Too far away to matter.
+            if x < b[0] || y < b[1] || x > b[2] || y > b[3] {
+                continue;
+            }
+            let near = rods.iter().fold(f32::MAX, |near, r| {
+                let (dx, dy) = (r.b.0 - r.a.0, r.b.1 - r.a.1);
+                let u = (((x - r.a.0) * dx + (y - r.a.1) * dy) / (dx * dx + dy * dy).max(1e-4)).clamp(0.0, 1.0);
+                let thick = mix(r.ra, r.rb, u) - r.waist * 4.0 * u * (1.0 - u);
+                near.min((x - r.a.0 - dx * u).hypot(y - r.a.1 - dy * u) - thick.max(0.45 * k))
+            });
+            d = join(d, near, 7.0 * k);
+        }
+        if let Some([px, py, w, h]) = self.pill {
+            let r = w.min(h) / 2.0;
+            let (qx, qy) = ((x - px - w / 2.0).abs() - w / 2.0 + r, (y - py - h / 2.0).abs() - h / 2.0 + r);
+            d = join(d, qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r, 11.0 * k);
+        }
+        // Where the edge is bare it does not attract anything.
+        let film = if tall > 0.25 * k { (y - tall) * 0.85 } else { y.max(0.0) + 3.0 * k };
+        join(d, film, 0.01 + 11.0 * k * (tall / (4.0 * k)).min(1.0))
+    }
+
+    /// Finds the outline on a fine grid.
+    fn trace(&mut self) {
+        let step = 1.6 * self.size;
+        let mut b = [f32::MAX, f32::MIN, 0.0f32];
+        let mut grow = |x0: f32, x1: f32, y: f32| b = [b[0].min(x0), b[1].max(x1), b[2].max(y)];
+        self.film.iter().for_each(|(m, w, h)| grow(m - w, m + w, h * 1.5));
+        self.rods.iter().for_each(|r| grow(r.a.0.min(r.b.0) - r.ra.max(r.rb), r.a.0.max(r.b.0) + r.ra.max(r.rb), r.a.1.max(r.b.1) + r.ra.max(r.rb)));
+        if let Some([x, y, w, h]) = self.pill {
+            grow(x, x + w, y + h);
+        }
+        let pad = 4.0 * step;
+        let (x0, y0) = (b[0] - pad, -4.0 * step);
+        let (nx, ny) = (((b[1] - x0 + pad) / step) as usize + 1, ((b[2] - y0 + pad) / step) as usize + 1);
+        let mut v = vec![1f32; nx * ny];
+        // Every finger is one strand of several rods.
+        let mut strands: Vec<(&[Rod], [f32; 4])> = vec![];
+        for rods in self.rods.chunk_by(|_, b| b.on) {
+            let reach = 19.0 * self.size;
+            strands.push((
+                rods,
+                rods.iter()
+                    .flat_map(|r| [r.a, r.b])
+                    .fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p.0 - reach), b[1].min(p.1 - reach), b[2].max(p.0 + reach), b[3].max(p.1 + reach)]),
+            ));
+        }
+        for i in 1..nx - 1 {
+            let x = x0 + i as f32 * step;
+            let tall = self.hang(x);
+            for j in 1..ny - 1 {
+                v[j * nx + i] = self.far((x, y0 + j as f32 * step), tall, &strands);
+            }
+        }
+        // Every square of the grid adds a piece from one of its sides to another.
+        let mut next: HashMap<usize, (usize, P)> = HashMap::new();
+        for j in 0..ny - 1 {
+            for i in 0..nx - 1 {
+                let c = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)];
+                let on = c.map(|(x, y)| v[y * nx + x]);
+                // A side is named by the grid point it starts at and its direction.
+                let side = |n: usize| {
+                    let ((ax, ay), (bx, by)) = (c[n], c[(n + 1) % 4]);
+                    let f = on[n] / (on[n] - on[(n + 1) % 4]);
+                    let at = (x0 + mix(ax as f32, bx as f32, f) * step, y0 + mix(ay as f32, by as f32, f) * step);
+                    ((ay.min(by) * nx + ax.min(bx)) * 2 + (ax == bx) as usize, at)
+                };
+                let into: Vec<usize> = (0..4).filter(|n| on[*n] >= 0.0 && on[(n + 1) % 4] < 0.0).collect();
+                for n in into {
+                    // Follow the inside around to where it ends.
+                    let mut m = (n + 1) % 4;
+                    while on[(m + 1) % 4] < 0.0 {
+                        m = (m + 1) % 4;
+                    }
+                    let (from, to) = (side(m), side(n));
+                    next.insert(from.0, (to.0, from.1));
+                }
+            }
+        }
+        while let Some(first) = next.keys().next().copied() {
+            let (mut key, mut out) = (first, vec![]);
+            while let Some((to, at)) = next.remove(&key) {
+                out.push(at);
+                key = to;
+            }
+            if out.len() > 5 {
+                self.loops.push(out);
+            }
+        }
+        self.cut();
+    }
+
+    /// Holes run the other way around. Each is joined to the outline around it by a cut without width.
+    fn cut(&mut self) {
+        let area = |l: &Vec<P>| (0..l.len()).map(|i| l[i].0 * l[(i + 1) % l.len()].1 - l[(i + 1) % l.len()].0 * l[i].1).sum::<f32>();
+        let (mut whole, holes): (Vec<_>, Vec<_>) = std::mem::take(&mut self.loops).into_iter().partition(|l| area(l) > 0.0);
+        for h in holes {
+            let mut best = (f32::MAX, 0, 0, 0);
+            for (n, l) in whole.iter().enumerate() {
+                for (i, p) in l.iter().enumerate() {
+                    for (j, q) in h.iter().enumerate() {
+                        let d = (p.0 - q.0).hypot(p.1 - q.1);
+                        if d < best.0 {
+                            best = (d, n, i, j);
+                        }
+                    }
+                }
+            }
+            if let Some(l) = whole.get_mut(best.1) {
+                let ring: Vec<P> = h[best.3..].iter().chain(&h[..=best.3]).copied().chain([l[best.2]]).collect();
+                l.splice(best.2 + 1..best.2 + 1, ring);
+            }
+        }
+        self.loops = whole;
+    }
+
     /// The part of the room it covers, as x, y, width and height in whole units.
     pub fn bounds(&self, room: P) -> [f32; 4] {
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let mut grow = |x: f32, y: f32, r: f32| {
             b = [b[0].min(x - r), b[1].min(y - r), b[2].max(x + r), b[3].max(y + r)];
         };
-        for (x, y, r) in &self.blobs {
-            grow(*x, *y, *r);
-        }
-        if let Some([x, y, w, h]) = self.pill {
-            grow(x, y, 0.0);
-            grow(x + w, y + h, 0.0);
-        }
+        self.loops.iter().flatten().for_each(|p| grow(p.0, p.1, 0.0));
         grow(self.eye.0, self.eye.1, 12.0 * self.eye.2);
         let (x0, y0) = ((b[0] - 3.0).floor().clamp(0.0, room.0 - 1.0), (b[1] - 3.0).floor().clamp(0.0, room.1 - 1.0));
         let (x1, y1) = ((b[2] + 3.0).ceil().clamp(x0 + 1.0, room.0), (b[3] + 3.0).ceil().clamp(y0 + 1.0, room.1));
         [x0, y0, x1 - x0, y1 - y0]
     }
 
-    /// First a slightly larger copy in the colour of the outline, then the black on top of it.
+    /// The black, a thin outline in the colour of the island, and wet glints just inside it.
     pub fn draw(&self, c: &mut dyn Canvas, accent: Color, strong: f32) {
-        for (grow, color) in [(0.9, BLACK.mix(accent, strong)), (0.0, BLACK)] {
-            for (x, y, r) in &self.blobs {
-                let r = r + grow;
-                c.round(x - r, y - r, r * 2.0, r * 2.0, r, color, 1.0);
+        for l in &self.loops {
+            let n = l.len();
+            let mut ring = l.clone();
+            ring.push(l[0]);
+            if strong > 0.01 {
+                c.line(&ring, 1.8, BLACK.mix(accent, strong), 1.0);
             }
-            if let Some([x, y, w, h]) = self.pill {
-                let r = (w.min(h) / 2.0).max(1.0);
-                c.round(x - grow, y - grow, w + 2.0 * grow, h + 2.0 * grow, r + grow, color, 1.0);
+            c.fill(l, BLACK, 1.0);
+            // The light comes from below on the left, where the goo hangs into the screen.
+            let mut run: Vec<P> = vec![];
+            let lit = |i: usize| {
+                let (a, b) = (l[(i + n - 3) % n], l[(i + 3) % n]);
+                let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+                let len = dx.hypot(dy).max(1e-3);
+                // Out of the goo, whichever way around the loop runs.
+                let out = (dy / len, -dx / len);
+                (out, -out.0 * 0.62 + out.1 * 0.78)
+            };
+            for i in 0..=n {
+                let (out, face) = lit(i % n);
+                let p = l[i % n];
+                if i < n && face > 0.8 && p.1 > 3.0 * self.size {
+                    run.push((p.0 - out.0 * 3.4 * self.size, p.1 - out.1 * 3.4 * self.size));
+                } else {
+                    if run.len() > 4 {
+                        c.line(&run[1..run.len() - 1], 1.3 * self.size, accent.mix(WHITE, 0.6), 0.62 * (strong * 2.2).min(1.0));
+                    }
+                    run.clear();
+                }
             }
         }
     }
@@ -230,124 +416,106 @@ mod tests {
     use super::*;
 
     fn goo(back: bool) -> Goo {
-        Goo { room: (1280.0, 672.0), pill: (91.0, 30.0), top: (10.0, 14.0), size: 1.0, back }
+        Goo { room: (1280.0, 672.0), pill: (91.0, 30.0), top: (10.0, 14.0), size: 1.0, back, turn: 0 }
+    }
+    fn wall(p: &mut crate::paint::Paint, w: f32, h: f32) {
+        for (n, c) in [0x33507a, 0x4a6288, 0x6d7a94, 0x9a8f96, 0xb98f7c].into_iter().enumerate() {
+            p.rect(0.0, n as f32 * h / 5.0, w, h / 5.0 + 1.0, Color::hex(c), 1.0);
+        }
+    }
+    fn show(p: &mut crate::paint::Paint, s: &Shape) {
+        let green = Color::hex(0x7be3a0);
+        s.draw(p, green, 0.4);
+        p.eye(s.eye.0, s.eye.1, s.eye.2, 0.95 * s.lid, s.look, green);
     }
 
     #[test]
     #[ignore = "draws pictures to look at"]
     fn pictures() {
-        // Twenty moments of a lap on one sheet, over something like a wallpaper.
-        let mut p = crate::paint::Paint::new(1920, 1310, 0.375);
+        let mut p = crate::paint::Paint::new(1920, 1440, 1.5);
         let g = goo(false);
-        for (i, at) in [0.0, 0.2, 0.4, 0.6, 0.8, 1.1, 1.5, 1.9, 2.3, 2.7, 3.1, 3.5, 3.9, 4.4, 4.9, 5.4, 5.6, 5.8, 6.0, 6.3].into_iter().enumerate() {
-            let r = [(i % 4) as f32 * 1280.0, (i / 4) as f32 * 699.0, 1270.0, 672.0];
-            p.inside(r, |p| {
-                for (n, c) in [0x33507a, 0x4a6288, 0x6d7a94, 0x9a8f96, 0xb98f7c].into_iter().enumerate() {
-                    p.rect(0.0, n as f32 * 135.0, 1280.0, 136.0, Color::hex(c), 1.0);
-                }
-                let s = g.shape(at);
-                s.draw(p, Color::hex(0x7be3a0), 0.4);
-                p.eye(s.eye.0, s.eye.1, s.eye.2, 0.95, s.look, Color::hex(0x7be3a0));
-            });
-        }
-        p.save("lap");
-        // Up close.
-        let mut p = crate::paint::Paint::new(1920, 1200, 2.0);
-        for (i, (at, x, y)) in [
-            (0.3, 480.0, 0.0),
-            (0.5, 480.0, 0.0),
-            (1.2, 560.0, 0.0),
-            (1.82, 960.0, 0.0),
-            (2.3, 960.0, 236.0),
-            (5.68, 480.0, 0.0),
-            (5.78, 480.0, 0.0),
-            (5.9, 480.0, 0.0),
-            (6.15, 480.0, 0.0),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            p.inside([(i % 3) as f32 * 320.0, (i / 3) as f32 * 200.0, 318.0, 198.0], |p| {
-                p.rect(0.0, 0.0, 320.0, 200.0, Color::hex(0x5a6f92), 1.0);
-                p.push_look(-x, -y, 1.0, 0.0, 1.0);
-                let s = g.shape(at);
-                s.draw(p, Color::hex(0x7be3a0), 0.4);
-                p.eye(s.eye.0, s.eye.1, s.eye.2, 0.95, s.look, Color::hex(0x7be3a0));
+        for i in 0..32 {
+            let at = [
+                0.0, 0.08, 0.16, 0.24, 0.36, 0.48, 0.56, 0.64, 0.74, 0.9, 1.1, 1.3, 1.5, 1.7, 1.9, 2.1, 2.3, 2.6, 2.9, 3.2, 3.5, 3.8, 3.95, 4.05, 4.15, 4.25, 4.35, 4.45, 4.55,
+                4.7, 4.9, 5.2,
+            ][i];
+            p.inside([(i % 4) as f32 * 320.0, (i / 4) as f32 * 120.0, 318.0, 118.0], |p| {
+                wall(p, 320.0, 120.0);
+                p.push_look(-480.0, 0.0, 1.0, 0.0, 1.0);
+                show(p, &g.shape(at));
                 p.pop();
             });
         }
-        p.save("lap-close");
+        p.save("goo");
     }
 
     #[test]
     #[ignore = "draws pictures to look at"]
     fn film() {
-        for f in 0..(LAP * 30.0) as usize + 24 {
-            let mut p = crate::paint::Paint::new(1280, 672, 1.0);
-            for (n, c) in [0x33507a, 0x4a6288, 0x6d7a94, 0x9a8f96, 0xb98f7c].into_iter().enumerate() {
-                p.rect(0.0, n as f32 * 135.0, 1280.0, 136.0, Color::hex(c), 1.0);
-            }
-            let at = ((f as f64 - 12.0) / 30.0).clamp(0.0, LAP);
-            let s = goo(false).shape(at);
-            s.draw(&mut p, Color::hex(0x7be3a0), 0.4);
-            p.eye(s.eye.0, s.eye.1, s.eye.2, 0.95, s.look, Color::hex(0x7be3a0));
-            p.save(&format!("film-lap-{f:04}"));
+        for f in 0..(LAP * 30.0) as usize + 30 {
+            let mut p = crate::paint::Paint::new(1280, 480, 2.0);
+            wall(&mut p, 640.0, 240.0);
+            let at = ((f as f64 - 15.0) / 30.0).clamp(0.0, LAP);
+            p.push_look(-320.0, 0.0, 1.0, 0.0, 1.0);
+            show(&mut p, &goo(false).shape(at));
+            p.pop();
+            p.save(&format!("film-goo-{f:04}"));
         }
     }
 
     #[test]
-    fn it_visits_every_edge_and_comes_home() {
-        for back in [false, true] {
-            let g = goo(back);
-            let (mut seen, mut last) = ([false; 4], None::<P>);
-            for i in 0..(LAP * 60.0) as usize {
-                let s = g.shape(i as f64 / 60.0);
+    #[ignore = "measures how much work it is"]
+    fn speed() {
+        let began = std::time::Instant::now();
+        (0..1000).for_each(|i| drop(goo(false).shape(i as f64 * LAP / 1000.0)));
+        println!("{:.2} ms for a shape", began.elapsed().as_secs_f32());
+    }
+
+    #[test]
+    fn it_stays_at_the_top_and_moves_smoothly() {
+        for (back, wide) in [(false, 91.0), (true, 91.0), (false, 44.0), (true, 140.0)] {
+            let g = Goo { pill: (wide, 30.0), ..goo(back) };
+            let mut last = None::<P>;
+            for i in 0..=(LAP * 60.0) as usize {
+                let t = i as f64 / 60.0;
+                let s = g.shape(t);
                 let b = s.bounds(g.room);
-                assert!(b[0] >= 0.0 && b[1] >= 0.0 && b[0] + b[2] <= 1280.0 && b[1] + b[3] <= 672.0, "it left the screen: {b:?}");
-                assert!(b[2] * b[3] < 420_000.0, "the window would be {}x{}", b[2], b[3]);
-                for (e, on) in [b[1] < 1.0, b[0] + b[2] > 1279.0, b[1] + b[3] > 671.0, b[0] < 1.0].into_iter().enumerate() {
-                    seen[e] |= on;
-                }
+                assert!(!s.loops.is_empty(), "nothing is left at {t:.2}s");
+                assert!(b[0] > 400.0 && b[0] + b[2] < 880.0 && b[1] + b[3] < 80.0, "it went too far at {t:.2}s: {b:?}");
+                assert!((CLING as f64..DROP as f64).contains(&t) == (b[1] < 1.0) || b[1] < 1.0 || t < 0.4 || t > LAND as f64, "it lost the edge at {t:.2}s");
                 let eye = (s.eye.0, s.eye.1);
                 if let Some(l) = last {
-                    assert!((eye.0 - l.0).hypot(eye.1 - l.1) < 60.0, "the eye jumped at {:.2}s", i as f64 / 60.0);
+                    assert!((eye.0 - l.0).hypot(eye.1 - l.1) < 5.0, "the eye jumped at {t:.2}s");
                 }
                 last = Some(eye);
             }
-            assert_eq!(seen, [true; 4]);
         }
     }
 
     #[test]
-    fn it_starts_and_ends_as_an_island_in_the_centre() {
-        let g = goo(false);
-        assert_eq!(g.shape(0.0).pill, Some([640.0 - 45.5, 10.0, 91.0, 30.0]));
-        for i in 0..=(LAP * 60.0) as usize {
-            if let Some(p) = g.shape(i as f64 / 60.0).pill {
-                assert!((p[0] + p[2] / 2.0 - 640.0).abs() < 0.01);
-            }
+    fn it_starts_and_ends_as_the_same_island_in_the_centre() {
+        for (at, top) in [(0.0, 10.0), (LAP, 14.0)] {
+            let s = goo(false).shape(at);
+            let [x, y, w, h] = s.pill.unwrap();
+            assert!((x - 594.5).abs() < 0.2 && (y - top).abs() < 0.2 && (w - 91.0).abs() < 0.2 && (h - 30.0).abs() < 0.2, "{:?}", s.pill);
+            assert!((s.words - 1.0).abs() < 0.01 && s.eye.3 < 0.01);
+            // Nothing but the island is there.
+            let b = s.loops.iter().flatten().fold([f32::MAX, f32::MAX, f32::MIN, f32::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)]);
+            assert!(s.loops.len() == 1 && (b[1] - top).abs() < 0.6 && (b[3] - top - 30.0).abs() < 0.6 && (b[2] - b[0] - 91.0).abs() < 1.2, "{} {b:?}", s.loops.len());
         }
-        let [w, h, y] = g.landing();
-        assert!((w.0 - 91.0).abs() < 12.0 && (h.0 - 30.0).abs() < 4.0 && (y.0 - 14.0).abs() < 8.0, "{w:?} {h:?} {y:?}");
     }
 
     #[test]
     fn its_light_never_rests() {
-        // Everything that can carry light: the outline of the drop, on a grid of 8 units.
+        // Everything that can carry light, on a grid of 4 units.
         let g = goo(false);
-        let (nx, ny, step) = (160usize, 84usize, 1.0 / 60.0);
+        let (nx, ny, step) = (320usize, 24usize, 1.0 / 30.0);
         let (mut run, mut worst) = (vec![0f32; nx * ny], 0f32);
         for i in 0..(LAP / step) as usize {
             let s = g.shape(i as f64 * step);
             let mut lit = vec![false; nx * ny];
-            for (x, y, r) in &s.blobs {
-                for a in 0..12 {
-                    let a = a as f32 / 12.0 * std::f32::consts::TAU;
-                    let (px, py) = (x + a.cos() * r, y + a.sin() * r);
-                    if px >= 0.0 && py >= 0.0 && px < 1280.0 && py < 672.0 {
-                        lit[(py / 8.0) as usize * nx + (px / 8.0) as usize] = true;
-                    }
-                }
+            for p in s.loops.iter().flatten().filter(|p| p.1 >= 0.0 && p.1 < 96.0) {
+                lit[(p.1 / 4.0) as usize * nx + (p.0 / 4.0) as usize] = true;
             }
             for (l, r) in lit.iter().zip(run.iter_mut()) {
                 *r = if *l { *r + step as f32 } else { 0.0 };

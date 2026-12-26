@@ -34,7 +34,7 @@ pub struct App {
     shade_surf: Option<Surface>,
     /// What the shadow was last drawn for, so it is only redrawn when it changes.
     shade_key: [i32; 5],
-    /// The island is out on a lap, where clicks pass through it, and when it was last seen there.
+    /// The island is loose at the top edge, where clicks pass through it, and when it was last seen there.
     out: bool,
     out_at: f64,
     mon: sys::Monitor,
@@ -499,7 +499,7 @@ impl App {
         let size = SIZE { cx: (w * s + self.offset.0).ceil() as i32 + 1, cy: (h * s + self.offset.1).ceil() as i32 + 1 };
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: (a * 255.0) as u8, AlphaFormat: AC_SRC_ALPHA as u8 };
 
-        let out = self.isle.lapping();
+        let out = self.isle.loose();
         if out != self.out {
             self.out = out;
             unsafe {
@@ -589,7 +589,7 @@ impl App {
             if t - self.polled >= 1.0 {
                 self.poll(t);
             }
-            if self.isle.lapping() {
+            if self.isle.loose() {
                 // Clicks pass through the drop, so look for the mouse where the island belongs.
                 let (p, s) = (sys::cursor(), self.mon.scale);
                 if self.isle.at_home((p.x - self.mon.work.left) as f32 / s, (p.y - self.mon.work.top) as f32 / s) {

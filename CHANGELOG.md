@@ -4,6 +4,18 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-26
+
+### Changed
+
+- Last Light is drawn anew. Two Earths with mountains, woods, clouds and lit towns drift slowly together and collide. Their pieces fly in all directions, then return around the glowing core and make a new Earth from both. Its seams cool, its clouds come back, and the next Earth is already on its way.
+- Block World now leads from land to land. After about a minute of sunshine it reaches a rain forest, then a desert at sunset, a village under the moon, snowy mountains and misty autumn woods. Each has its own weather, plants, houses, people and animals. The sun casts shadows.
+- The idle animation no longer travels around the screen. The island melts, clings to the top edge, gathers into a heavy drop and falls back into its shape. In **Settings** it is called **Cling to the top edge**.
+
+### Fixed
+
+- With keep awake off, the resting island had an empty space next to the closed eye. It is now just wide enough for the eye.
+
 ## [0.3.0] - 2026-12-26
 
 ### Added
@@ -68,7 +80,8 @@ First release, for Windows 10 and 11 (64-bit).
 - Commands: `--start`, `--stop`, `--screensaver`, `--quit`, `--debug`.
 - A log file for finding problems, with a detailed mode in Settings.
 
-[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/MohabMostafa/wakeisle/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/MohabMostafa/wakeisle/compare/v0.1.0...v0.1.1

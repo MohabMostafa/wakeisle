@@ -116,17 +116,16 @@ if ($env:GITHUB_ACTIONS) {
   Send '--quit'
   Check 'the animated island quits' { $p.HasExited }
 
-  # By default it runs around the edges of the screen, lets clicks through on the way, and comes back to the centre.
+  # By default it melts, spreads along the top edge, and drops back into its place in the centre.
   Set-Content $settings "screensaver = matrix" -Encoding UTF8
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
   Start-Sleep 41
   $r = [Win]::Rect('WakeisleIsland')
   $middle = ($r.L + $r.R) / 2
-  $script:low = 0
-  Check 'the island runs along the bottom of the screen' { $r = [Win]::Rect('WakeisleIsland'); $script:low = [Math]::Max($script:low, $r.T); $script:low -ge 300 }
+  Check 'the island clings to the top edge' { $r = [Win]::Rect('WakeisleIsland'); $r.T -eq 0 -and $r.R - $r.L -ge 150 }
   Check 'the island is back in the centre' { $r = [Win]::Rect('WakeisleIsland'); $r.T -lt 30 -and $r.R - $r.L -lt 100 -and [Math]::Abs(($r.L + $r.R) / 2 - $middle) -le 1 }
   Send '--quit'
-  Check 'the island quits after its lap' { $p.HasExited }
+  Check 'the island quits after that' { $p.HasExited }
 }
 
 Write-Host '--- log'

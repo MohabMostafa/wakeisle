@@ -1,10 +1,12 @@
-//! A world of cubes at night: hills, woods, water and villages lit by torches, seen from a slow
-//! flight that never ends. The textures are painted by the code below, sixteen pixels a side.
+//! A world of cubes, seen from a slow flight that never ends. It leads from land to land, each with
+//! its own weather, plants, houses, people and animals. The textures are painted by the code below,
+//! sixteen pixels a side.
 
 use std::collections::HashMap;
 
 use super::floating::{Floating, Look};
-use super::globe::{add, cloud, dot, unit, V};
+use super::globe::{add, cloud, dot, share_out, unit, V};
+use super::lands::{beast, border, person, round, Air, Land, Part, LANDS};
 use super::scene::Pace;
 use super::{smooth, Place, Tick};
 use crate::canvas::{Canvas, Color, BLACK};
@@ -41,6 +43,23 @@ enum B {
     Tuft,
     Lamp,
     Snow,
+    Cactus,
+    Brick,
+    Cloth,
+    Moss,
+    Slate,
+    Pine,
+    Amber,
+    Rust,
+    Dry,
+    Thatch,
+    Ice,
+    Pumpkin,
+    Fern,
+    Shrub,
+    Weed,
+    Dark,
+    Frost,
 }
 
 fn hash(x: i32, y: i32, n: u32) -> u32 {
@@ -93,13 +112,71 @@ fn paint(b: B, face: usize, x: i32, y: i32) -> ([u8; 3], u8) {
                 pick(&[0x9c7340, 0xab8049, 0xb98d54], share(x / 4, y, 17))
             }
         }
-        (B::Roof, _) => {
+        (B::Roof | B::Slate, _) => {
+            let (gap, list) = if b == B::Roof { (0x3a1a16, [0x7a3026, 0x8c3b2c, 0x9c4836]) } else { (0x1c2434, [0x34486a, 0x3e5478, 0x4a6288]) };
             if y % 4 == 3 || x == (y / 4 * 5 + 2) % 16 {
-                0x3a1a16
+                gap
             } else {
-                pick(&[0x7a3026, 0x8c3b2c, 0x9c4836], share(x / 3, y, 18))
+                pick(&list, share(x / 3, y, 18))
             }
         }
+        (B::Cactus, 0) => {
+            // Ribs with thorns.
+            if x % 4 == 3 {
+                0x2c5a28
+            } else if x % 4 == 1 && (y + x) % 5 == 0 {
+                0xe0dcb0
+            } else {
+                pick(&[0x3f7a34, 0x4a8a3c, 0x569846], r(1))
+            }
+        }
+        (B::Cactus, _) => pick(&[0x4a8a3c, 0x5c9c48, 0x6cac54], r(2)),
+        (B::Brick, _) => {
+            if y % 8 == 7 || x == (y / 8 * 8 + 4) % 16 {
+                0x9a7a4c
+            } else {
+                pick(&[0xc8a468, 0xd4b278, 0xdcbe88], share(x / 3, y / 2, 24))
+            }
+        }
+        (B::Cloth, _) => {
+            if x / 4 % 2 == 0 {
+                pick(&[0xa8403a, 0xb84c42], r(1))
+            } else {
+                pick(&[0xdccfae, 0xe8dcc0], r(2))
+            }
+        }
+        (B::Moss, 1) => pick(&[0x2f5c2c, 0x386a32, 0x43783a, 0x548a42], blot(3)),
+        (B::Moss, 0) if y < 4 + (share(x, 0, 5) * 3.0) as i32 => pick(&[0x2f5c2c, 0x386a32, 0x43783a], r(1)),
+        (B::Moss, _) => pick(&[0x4a3424, 0x583e2a, 0x664a34], blot(9)),
+        (B::Dry, 1) => pick(&[0x8a6a30, 0x9a7838, 0xa88640, 0x7c7034], blot(3)),
+        (B::Dry, 0) if y < 3 + (share(x, 0, 5) * 3.0) as i32 => pick(&[0x8a6a30, 0x9a7838, 0xa88640], r(1)),
+        (B::Dry, _) => pick(&[0x5c3f2a, 0x6e4c33, 0x80593b], blot(9)),
+        (B::Dark, _) => pick(&[0x14361e, 0x1c4426, 0x26542e, 0x32663a], blot(15)),
+        (B::Pine, 1) => pick(&[0xd4deea, 0xe6eef8, 0xf4f8fe], r(1)),
+        (B::Pine, 0) if y < 3 + (share(x, 2, 6) * 4.0) as i32 => pick(&[0xc8d4e2, 0xe0eaf4], r(1)),
+        (B::Pine, _) => pick(&[0x16342c, 0x1e4236, 0x285242], blot(15)),
+        (B::Amber, _) => pick(&[0xa8641c, 0xc07c24, 0xd4942e, 0xe4ac44], blot(15)),
+        (B::Rust, _) => pick(&[0x7c2c1a, 0x963a20, 0xb04c28, 0xc46234], blot(15)),
+        (B::Thatch, _) => pick(&[0x8a6c34, 0xa08040, 0xb4924c, 0xc4a45c], share(x, y / 5, 25) * 0.7 + r(3) * 0.3),
+        (B::Ice, _) => {
+            if (x + y * 2) % 13 == 0 && share(x / 3, y / 3, 26) > 0.5 {
+                0xd8ecf8
+            } else {
+                pick(&[0x7ca8cc, 0x88b4d6, 0x94bede], blot(27))
+            }
+        }
+        (B::Pumpkin, 0) => {
+            // Two eyes and a grin, on every side.
+            let face = (3..6).contains(&y) && ((3..6).contains(&x) || (10..13).contains(&x)) || (9..12).contains(&y) && (3..13).contains(&x) && (y != 9 || x % 3 == 0);
+            if face {
+                glow = 230;
+                0xffc850
+            } else {
+                pick(&[0xb8601c, 0xcc7022, 0xdc822c], share(x / 2, 1, 28))
+            }
+        }
+        (B::Pumpkin, _) => pick(&[0xb8601c, 0xcc7022, 0x7a6a2c], share(x / 2, y / 6, 28)),
+        (B::Frost, _) => pick(&[0xd8e2ee, 0xe8f0f8, 0xf6faff], r(1)),
         (B::Cobble, _) => {
             // Round stones: the nearest of a few points.
             let (mut a, mut b, mut who) = (99, 99, 0);
@@ -149,14 +226,6 @@ struct Chunk {
     torches: Vec<(i32, i32, i32)>,
 }
 
-/// A box that is part of a person or an animal: middle, half size, colour, and whether it has a face.
-#[derive(Clone, Copy)]
-struct Part {
-    mid: V,
-    half: V,
-    color: u32,
-    face: u8,
-}
 struct Walker {
     at: V,
     /// Which way it looks, as sine and cosine.
@@ -179,8 +248,12 @@ pub struct World {
     /// The highest block of every eight by eight columns, and of everything.
     crest: Vec<u8>,
     peak: i32,
-    /// How far the sky has turned, and how many are out and about.
-    pub turned: f32,
+    /// The way the flight goes, and where on it the first land begins.
+    way: (f32, f32),
+    zero: f32,
+    /// The weather, where the sun or moon stands, and how many are out and about.
+    pub air: Air,
+    sun: V,
     pub crowd: f32,
     cells: Vec<u8>,
     glow: Vec<u8>,
@@ -192,10 +265,9 @@ pub struct World {
 }
 
 impl World {
-    pub fn new(seed: u32, keep: i32) -> World {
+    pub fn new(seed: u32, keep: i32, way: (f32, f32)) -> World {
         let mut art = vec![];
-        for b in 0..=B::Snow as u8 {
-            let b = KINDS[b as usize];
+        for b in KINDS {
             for face in 0..3 {
                 for i in 0..256 {
                     art.push(paint(b, face, i % 16, i / 16));
@@ -209,7 +281,10 @@ impl World {
             far: keep as f32 * 6.0,
             crest: vec![0; n / 64],
             peak: 0,
-            turned: 0.0,
+            way,
+            zero: 0.0,
+            air: Air::at(95.0),
+            sun: [0.0, 1.0, 0.0],
             crowd: 0.5,
             cells: vec![0; n * TALL as usize],
             glow: vec![0; n * TALL as usize],
@@ -233,13 +308,26 @@ impl World {
         (((z >> 3) & m) * (m + 1) + ((x >> 3) & m)) as usize
     }
 
+    /// How far along the way a place is.
+    pub fn along(&self, x: f32, z: f32) -> f32 {
+        x * self.way.0 + z * self.way.1 - self.zero
+    }
+    /// Which land a column belongs to. The borders wind, and mix a little.
+    fn land(&self, x: i32, z: i32) -> Land {
+        let bend = (cloud([x as f32, 5.0, z as f32], 0.03) - 0.5) * 40.0;
+        let (i, _, j, _, k) = border(self.along(x as f32, z as f32) + bend, 9.0);
+        LANDS[if share(x, z, self.seed + 91) < k { j } else { i }].0
+    }
+
     fn high(&self, x: i32, z: i32) -> i32 {
         let s = self.seed as f32 % 97.0;
+        let (i, _, j, _, t) = border(self.along(x as f32, z as f32), 34.0);
+        let [lift, hilly, rocky] = mix(LANDS[i].0.shape(), LANDS[j].0.shape(), t);
         let p = |k: f32, o: f32| cloud([x as f32 + o, s, z as f32 - o], k);
         let base = p(0.013, 0.0) * 20.0 + p(0.04, 50.0) * 8.0 + p(0.11, 90.0) * 2.0;
         // Mountains here and there.
         let peak = (p(0.009, 300.0) - 0.62).max(0.0) * 70.0;
-        let h = base + 3.0 + peak;
+        let h = (base - 15.0) * hilly + 15.0 + lift + peak * rocky;
         // Villages stand on level ground.
         match self.village(x, z) {
             Some((vx, vz, vh)) => {
@@ -328,26 +416,32 @@ impl World {
         for x in x0..x0 + SIDE {
             for z in z0..z0 + SIDE {
                 let h = self.high(x, z);
+                let land = self.land(x, z);
                 let shore = h <= SEA + 1;
+                // What lies on top, and right under it.
+                let (top, under) = match land {
+                    Land::Desert => (B::Sand, B::Sand),
+                    Land::Snow => (B::Snow, B::Dirt),
+                    _ if shore => (B::Sand, B::Stone),
+                    _ if h > 33 => (B::Snow, B::Stone),
+                    _ if h > 29 => (B::Stone, B::Stone),
+                    Land::Rain => (B::Moss, B::Dirt),
+                    Land::Autumn => (B::Dry, B::Dirt),
+                    _ => (B::Grass, B::Dirt),
+                };
                 for y in 0..TALL {
                     let b = if y > h {
-                        if y <= SEA {
-                            B::Water
-                        } else {
+                        if y > SEA {
                             B::Air
+                        } else if y == SEA && land == Land::Snow {
+                            B::Ice
+                        } else {
+                            B::Water
                         }
                     } else if y == h {
-                        if shore {
-                            B::Sand
-                        } else if h > 33 {
-                            B::Snow
-                        } else if h > 29 {
-                            B::Stone
-                        } else {
-                            B::Grass
-                        }
-                    } else if y > h - 3 && !shore && h <= 29 {
-                        B::Dirt
+                        top
+                    } else if y > h - 3 {
+                        under
                     } else {
                         B::Stone
                     };
@@ -355,9 +449,18 @@ impl World {
                     self.cells[i] = b as u8;
                     self.glow[i] = 0;
                 }
-                if !shore && h < 29 && self.village(x, z).is_none_or(|v| ((x - v.0) as f32).hypot((z - v.1) as f32) > 26.0) && share(x, z, self.seed + 5) > 0.86 {
+                // Grass and flowers, and whatever else grows on the ground.
+                let (plant, rare) = match land {
+                    Land::Meadow => (B::Tuft, 0.80),
+                    Land::Night => (B::Tuft, 0.86),
+                    Land::Rain => (B::Fern, 0.74),
+                    Land::Desert => (B::Shrub, 0.975),
+                    Land::Snow => (B::Shrub, 0.985),
+                    Land::Autumn => (B::Weed, 0.80),
+                };
+                if !shore && h < 29 && self.village(x, z).is_none_or(|v| ((x - v.0) as f32).hypot((z - v.1) as f32) > 26.0) && share(x, z, self.seed + 5) > rare {
                     let i = self.spot(x, h + 1, z);
-                    self.cells[i] = B::Tuft as u8;
+                    self.cells[i] = if land == Land::Autumn && share(x, z, 6) > 0.985 { B::Pumpkin } else { plant } as u8;
                 }
             }
         }
@@ -365,9 +468,9 @@ impl World {
         let mut put = |w: &mut World, x: i32, y: i32, z: i32, b: B, soft: bool| {
             if (x0..x0 + SIDE).contains(&x) && (z0..z0 + SIDE).contains(&z) && (0..TALL).contains(&y) {
                 let i = w.spot(x, y, z);
-                if !soft || matches!(KINDS[w.cells[i] as usize], B::Air | B::Tuft) {
+                if !soft || matches!(KINDS[w.cells[i] as usize], B::Air | B::Tuft | B::Fern | B::Shrub | B::Weed) {
                     w.cells[i] = b as u8;
-                    if matches!(b, B::Torch | B::Lamp | B::Pane) {
+                    if matches!(b, B::Torch | B::Lamp | B::Pane | B::Pumpkin) {
                         torches.push((x, y, z));
                     }
                 }
@@ -379,20 +482,72 @@ impl World {
                 let (x, z) = (tx * 6 + (q % 4) as i32, tz * 6 + (q >> 3) as i32 % 4);
                 let wood = cloud([x as f32, 9.0, z as f32], 0.03);
                 let h = self.high(x, z);
-                if wood + share(tx, tz, 33) * 0.35 < 0.74 || h <= SEA + 1 || h > 28 || self.village(x, z).is_some_and(|v| ((x - v.0) as f32).hypot((z - v.1) as f32) < 25.0) {
+                let land = self.land(x, z);
+                // How much of the land is wood. By the water in the desert there are palms.
+                let palm = land == Land::Desert && h <= SEA + 4;
+                let rare = match land {
+                    Land::Meadow => 0.88,
+                    Land::Rain => 0.52,
+                    Land::Desert if palm => 0.60,
+                    Land::Desert => 0.80,
+                    Land::Night => 0.74,
+                    Land::Snow => 0.66,
+                    Land::Autumn => 0.62,
+                };
+                let low = if land == Land::Snow { h <= SEA } else { h <= SEA + 1 };
+                if wood + share(tx, tz, 33) * 0.35 < rare || low || h > 28 || self.village(x, z).is_some_and(|v| ((x - v.0) as f32).hypot((z - v.1) as f32) < 25.0) {
                     continue;
                 }
-                let leaf = if cloud([x as f32, 40.0, z as f32], 0.02) > 0.66 { B::Blossom } else { B::Leaves };
-                let tall = 4 + (q >> 8) as i32 % 3;
-                for dy in -2..=1 {
-                    let r: i32 = if dy < 0 { 2 } else { 1 };
-                    for dx in -r..=r {
-                        for dz in -r..=r {
-                            if dx.abs() == r && dz.abs() == r && (dy == 1 || share(x + dx * 7 + dy, z + dz, 35) > 0.5) {
+                let some = (q >> 8) as i32 % 3;
+                if land == Land::Desert && !palm {
+                    // A cactus, often with arms.
+                    let tall = 2 + some;
+                    for y in 1..=tall {
+                        put(self, x, h + y, z, B::Cactus, false);
+                    }
+                    if tall > 2 {
+                        let (dx, dz) = [(1, 0), (0, 1), (-1, 0), (0, -1)][(q >> 12) as usize % 4];
+                        put(self, x + dx, h + 2, z + dz, B::Cactus, false);
+                        put(self, x + dx, h + 3, z + dz, B::Cactus, false);
+                        if tall > 3 {
+                            put(self, x - dx, h + 3, z - dz, B::Cactus, false);
+                        }
+                    }
+                    continue;
+                }
+                let (leaf, tall) = match land {
+                    Land::Rain => (B::Dark, 5 + some),
+                    Land::Desert => (B::Leaves, 5 + some),
+                    Land::Snow => (B::Pine, 6 + some),
+                    Land::Autumn if q >> 11 & 1 == 0 => (B::Amber, 4 + some),
+                    Land::Autumn => (B::Rust, 4 + some),
+                    Land::Night if cloud([x as f32, 40.0, z as f32], 0.02) > 0.45 => (B::Blossom, 4 + some),
+                    _ => (B::Leaves, 4 + some),
+                };
+                // The widths of its crown from the top down.
+                let crown: &[i32] = match land {
+                    Land::Rain => &[1, 2, 3, 3],
+                    Land::Desert => &[0, 1],
+                    Land::Snow => &[0, 1, 1, 2, 1, 2],
+                    _ => &[1, 1, 2, 2],
+                };
+                for (n, r) in crown.iter().enumerate() {
+                    let y = h + tall + 1 - n as i32;
+                    for dx in -r..=*r {
+                        for dz in -r..=*r {
+                            let edge = *r > 0 && dx.abs() == *r && dz.abs() == *r;
+                            if edge && (n == 0 || leaf == B::Pine || share(x + dx * 7 + n as i32, z + dz, 35) > 0.5) {
                                 continue;
                             }
-                            put(self, x + dx, h + tall + dy, z + dz, leaf, true);
+                            put(self, x + dx, y, z + dz, leaf, true);
                         }
+                    }
+                }
+                if palm {
+                    // Long leaves that hang down at their ends.
+                    for (dx, dz) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
+                        put(self, x + dx * 2, h + tall, z + dz * 2, leaf, true);
+                        put(self, x + dx * 3, h + tall - 1, z + dz * 3, leaf, true);
                     }
                 }
                 for y in 1..=tall {
@@ -405,17 +560,29 @@ impl World {
             if let Some(v) = self.village(x0 + dx, z0 + dz).filter(|v| !seen.contains(v)) {
                 seen.push(v);
                 let (vx, vz, h) = v;
+                let land = LANDS[border(self.along(vx as f32, vz as f32), 1.0).0].0;
+                // What they build with: the lowest row, walls, corners and roofs.
+                let (base, wall_, post_, roof) = match land {
+                    Land::Meadow => (B::Cobble, B::Plank, B::Log, B::Roof),
+                    Land::Rain => (B::Cobble, B::Log, B::Cobble, B::Moss),
+                    Land::Desert => (B::Brick, B::Brick, B::Brick, B::Brick),
+                    Land::Night => (B::Cobble, B::Plank, B::Log, B::Slate),
+                    Land::Snow => (B::Cobble, B::Log, B::Log, B::Frost),
+                    Land::Autumn => (B::Cobble, B::Plank, B::Log, B::Thatch),
+                };
+                let street = if land == Land::Snow { B::Cobble } else { B::Path };
+                let still = if land == Land::Snow { B::Ice } else { B::Water };
                 // Two paths that cross at a well with lamps.
                 for i in -24..=24 {
                     for k in 0..3 {
-                        put(self, vx + i, h, vz + k - 1, B::Path, false);
-                        put(self, vx + k - 1, h, vz + i, B::Path, false);
+                        put(self, vx + i, h, vz + k - 1, street, false);
+                        put(self, vx + k - 1, h, vz + i, street, false);
                     }
                 }
                 for i in -2..=2i32 {
                     for k in -2..=2i32 {
                         let rim = i.abs() == 2 || k.abs() == 2;
-                        put(self, vx + i, h, vz + k, if rim { B::Cobble } else { B::Water }, false);
+                        put(self, vx + i, h, vz + k, if rim { B::Cobble } else { still }, false);
                         if rim {
                             put(self, vx + i, h + 1, vz + k, B::Cobble, false);
                         }
@@ -423,7 +590,7 @@ impl World {
                             put(self, vx + i, h + 2, vz + k, B::Fence, false);
                             put(self, vx + i, h + 3, vz + k, B::Fence, false);
                         }
-                        put(self, vx + i, h + 4, vz + k, B::Roof, false);
+                        put(self, vx + i, h + 4, vz + k, if land == Land::Desert { B::Cloth } else { roof }, false);
                     }
                 }
                 put(self, vx, h + 3, vz, B::Lamp, false);
@@ -431,15 +598,35 @@ impl World {
                     let q = hash(vx + n as i32, vz, self.seed + 41);
                     let (w, d, up) = (7 + (q % 3) as i32, 6 + (q >> 4) as i32 % 3, 4);
                     if n == 5 {
-                        // A field of wheat with water in the middle and a fence around it.
+                        // A field with water in the middle and a fence around it. Where it snows it is a place to skate.
+                        let (soil, crop) = match land {
+                            Land::Rain => (B::Water, B::Fern),
+                            Land::Desert => (B::Sand, B::Cactus),
+                            Land::Snow => (B::Ice, B::Air),
+                            Land::Autumn => (B::Dirt, B::Pumpkin),
+                            _ => (B::Dirt, B::Wheat),
+                        };
                         for i in 0..9 {
                             for k in 0..8 {
                                 let rim = i == 0 || k == 0 || i == 8 || k == 7;
-                                put(self, vx + ox + i, h, vz + oz + k, if k == 4 && !rim { B::Water } else { B::Dirt }, false);
+                                put(
+                                    self,
+                                    vx + ox + i,
+                                    h,
+                                    vz + oz + k,
+                                    if rim {
+                                        B::Dirt
+                                    } else if k == 4 {
+                                        still
+                                    } else {
+                                        soil
+                                    },
+                                    false,
+                                );
                                 if rim {
                                     put(self, vx + ox + i, h + 1, vz + oz + k, B::Fence, false);
-                                } else if k != 4 {
-                                    put(self, vx + ox + i, h + 1, vz + oz + k, B::Wheat, false);
+                                } else if k != 4 && (!matches!(crop, B::Pumpkin | B::Cactus) || (i + k * 2) % 3 == 0) {
+                                    put(self, vx + ox + i, h + 1, vz + oz + k, crop, false);
                                 }
                             }
                         }
@@ -455,29 +642,45 @@ impl World {
                             for y in 1..=up {
                                 let window = y == 2 || y == 3;
                                 let b = if corner {
-                                    B::Log
+                                    post_
                                 } else if !wall {
                                     B::Air
                                 } else if y == 1 {
-                                    B::Cobble
+                                    base
                                 } else if window && ((i == 2 || i == w - 3) && (k == 0 || k == d - 1) || (k == 2 || k == d - 3) && (i == 0 || i == w - 1)) {
                                     B::Pane
                                 } else {
-                                    B::Plank
+                                    wall_
                                 };
                                 put(self, wx, h + y, wz, b, false);
                             }
                             put(self, wx, h, wz, B::Plank, false);
                         }
                     }
+                    if land == Land::Desert {
+                        // A flat roof with a low wall around it, and striped cloth against the sun.
+                        for i in 0..w {
+                            for k in 0..d {
+                                put(self, vx + ox + i, h + up + 1, vz + oz + k, B::Brick, false);
+                                let rim = i == 0 || i == w - 1 || k == 0 || k == d - 1;
+                                if rim && (i + k) % 2 == 0 {
+                                    put(self, vx + ox + i, h + up + 2, vz + oz + k, B::Brick, false);
+                                }
+                            }
+                            let out = if oz < 0 { d } else { -1 };
+                            if (1..w - 1).contains(&i) {
+                                put(self, vx + ox + i, h + up, vz + oz + out, B::Cloth, false);
+                            }
+                        }
+                    }
                     // A roof like a tent, along the longer side.
-                    for i in -1..=w {
+                    for i in (-1..=w).filter(|_| land != Land::Desert) {
                         for k in -1..=d {
                             let up_ = (k + 1).min(d - k);
-                            put(self, vx + ox + i, h + up + up_, vz + oz + k, B::Roof, false);
+                            put(self, vx + ox + i, h + up + up_, vz + oz + k, roof, false);
                             if (i == 0 || i == w - 1) && up_ > 0 && (0..d).contains(&k) {
                                 for y in 1..up_ {
-                                    put(self, vx + ox + i, h + up + y, vz + oz + k, B::Plank, false);
+                                    put(self, vx + ox + i, h + up + y, vz + oz + k, wall_, false);
                                 }
                             }
                         }
@@ -505,7 +708,7 @@ impl World {
         }
         for x in x0..x0 + SIDE {
             for z in z0..z0 + SIDE {
-                let shade = (0..TALL).rev().find(|y| solid(self.get(x, *y, z)) || self.get(x, *y, z) == B::Leaves).unwrap_or(0);
+                let shade = (0..TALL).rev().find(|y| solid(self.get(x, *y, z)) || leafy(self.get(x, *y, z))).unwrap_or(0);
                 let top = (0..TALL).rev().find(|y| self.get(x, *y, z) != B::Air).unwrap_or(0);
                 let (c, t) = (self.column(x, z), self.tile(x, z));
                 self.roof[c] = shade as u8;
@@ -543,22 +746,114 @@ impl World {
                 let (x, z) = if along { (mx + go, mz) } else { (mx, mz + go) };
                 let g = self.high(x.floor() as i32, z.floor() as i32);
                 let top = self.get(x.floor() as i32, g + 1, z.floor() as i32);
-                if g <= SEA || !matches!(top, B::Air | B::Tuft) || self.get(x.floor() as i32, g + 2, z.floor() as i32) != B::Air {
+                if g <= SEA || !(top == B::Air || plant(top)) || self.get(x.floor() as i32, g + 2, z.floor() as i32) != B::Air {
                     continue;
                 }
                 let s = if ahead > 0.0 { 1.0 } else { -1.0 };
                 let turn = if along { (s, 0.0) } else { (0.0, s) };
                 let step = (beat * far * 5.0).sin() * 0.16 * ahead.abs().min(1.0);
-                let (parts, reach) = if near.is_some() { person(q, step) } else { beast(q, step) };
+                let land = LANDS[border(self.along(x, z), 1.0).0].0;
+                let (parts, reach) = if near.is_some() { person(land, q, step) } else { beast(land, q, step) };
                 out.push(Walker { at: [x, g as f32 + 1.0, z], turn, parts, reach });
             }
         }
         out
     }
 
+    /// Sets the light for a place along the way.
+    fn weather(&mut self, s: f32, t: f32) {
+        let mut a = Air::at(s);
+        // The sun and the moon cross the view while the land goes by.
+        let (x, z) = (self.way.0.atan2(self.way.1) - ASIDE + a.aside).sin_cos();
+        self.sun = unit([x, a.tall, z]);
+        // Now and then there is a soft flash behind the clouds.
+        let (n, far) = ((t / 9.0).floor(), (t / 9.0).fract() * 9.0);
+        if a.rain > 0.3 && share(n as i32, 7, self.seed) > 0.45 {
+            let k = smooth(far * 6.0) * (-far * 2.6).exp() * a.rain;
+            a.shade = add(a.shade, [0.50, 0.58, 0.75], k * 0.8);
+            for v in [&mut a.high, &mut a.low, &mut a.cloud] {
+                *v = add(*v, [0.50, 0.55, 0.75], k * 0.5);
+            }
+        }
+        self.air = a;
+    }
+
+    /// Rain, snowflakes and leaves between the eye and what it sees at some distance.
+    fn falling(&self, d: V, far: f32, t: f32, mut c: V) -> V {
+        let a = &self.air;
+        let flat = d[0].hypot(d[2]).max(0.05);
+        let round = d[0].atan2(d[2]);
+        if a.rain > 0.0 {
+            for (i, (r, fine)) in [(3.0f32, 190.0f32), (6.0, 270.0), (12.0, 380.0), (22.0, 480.0)].into_iter().enumerate() {
+                if r / flat > far {
+                    break;
+                }
+                let col = (round * fine).floor() as i32;
+                let fast = 15.0 + 5.0 * share(col, i as i32, 61);
+                let v = (d[1] / flat * r + t * fast) / 2.6 + share(col, i as i32, 62) * 9.0;
+                if share(col, v.floor() as i32, 63) < 0.085 * a.rain && v - v.floor() < 0.34 {
+                    c = mix(c, [0.46, 0.56, 0.66], 0.42 - 0.07 * i as f32);
+                }
+            }
+        }
+        if a.snow + a.leaf > 0.0 {
+            for (i, r) in [2.6f32, 4.5, 8.0, 14.0, 24.0].into_iter().enumerate() {
+                if r / flat > far {
+                    break;
+                }
+                // The wind carries them to the side, each layer a little differently.
+                let u = (round * r + t * (0.35 + 0.12 * i as f32) + 0.25 * (t * 0.6 + i as f32 * 2.0).sin()) * 1.5;
+                let v = (d[1] / flat * r + t * 1.25) * 1.5;
+                let (p, q) = (u.floor(), v.floor());
+                let who = hash(p as i32, q as i32, 71 + i as u32);
+                let own = |n: u32| (who >> n & 255) as f32 / 255.0;
+                // Each has its place in its cell, and sways in it.
+                let (x, y) = (u - p - 0.12 - 0.6 * own(0) - 0.08 * (t * 1.7 + own(8) * 6.0).sin(), v - q - 0.8 * own(8));
+                let size = 0.09 + 0.06 * own(16);
+                if (0.0..size).contains(&x) && (0.0..size).contains(&y) {
+                    if own(4) < 0.62 * a.snow {
+                        c = mix(c, [0.80, 0.86, 0.94], 0.82 - 0.1 * i as f32);
+                    } else if own(4) > 1.0 - 0.14 * a.leaf {
+                        c = mix(c, rgb([0xb0541e, 0xc8862c, 0x8a3418][who as usize % 3]), 0.95);
+                    }
+                }
+            }
+        }
+        c
+    }
+
+    /// Whether the sun reaches a point.
+    fn sunny(&self, p: V) -> f32 {
+        let d = self.sun;
+        let mut cell = p.map(|v| v.floor() as i32);
+        let step = d.map(|v| if v > 0.0 { 1 } else { -1 });
+        let inv = d.map(|v| if v.abs() < 1e-6 { 1e6 } else { 1.0 / v.abs() });
+        let mut next: V = std::array::from_fn(|i| if d[i] > 0.0 { (cell[i] as f32 + 1.0 - p[i]) * inv[i] } else { (p[i] - cell[i] as f32) * inv[i] });
+        for _ in 0..34 {
+            if cell[1] > self.peak {
+                return 1.0;
+            }
+            let b = self.get(cell[0], cell[1], cell[2]);
+            if solid(b) || leafy(b) {
+                return 0.0;
+            }
+            let axis = if next[0] < next[1] && next[0] < next[2] {
+                0
+            } else if next[1] < next[2] {
+                1
+            } else {
+                2
+            };
+            next[axis] += inv[axis];
+            cell[axis] += step[axis];
+        }
+        1.0
+    }
+
     /// Draws what the eye sees onto w by h pixels.
-    pub fn draw(&mut self, eye: &Eye, w: usize, h: usize, t: f32) {
+    pub fn draw(&mut self, eye: &Eye, s: f32, w: usize, h: usize, t: f32) {
         self.visit(eye.at[0], eye.at[2]);
+        self.weather(s, t);
         let folk = self.walkers(eye.at, t);
         let (ys, yc) = eye.yaw.sin_cos();
         let (ps, pc) = eye.pitch.sin_cos();
@@ -582,88 +877,89 @@ impl World {
             })
             .collect();
         let folk = &folk;
+        let weather = self.air.rain + self.air.snow + self.air.leaf > 0.02;
         let parts = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).clamp(1, 6);
         let band = h.div_ceil(parts * 8);
-        let mut jobs: Vec<Vec<(usize, &mut [u32])>> = (0..parts).map(|_| vec![]).collect();
-        for (i, c) in out.chunks_mut(band * w).enumerate() {
-            jobs[i % parts].push((i * band, c));
-        }
-        std::thread::scope(|s| {
-            for job in jobs {
-                s.spawn(move || {
-                    let mut row = vec![];
-                    for (y0, part) in job {
-                        for (i, o) in part.iter_mut().enumerate() {
-                            let (x, y) = ((i % w) as f32 + 0.5, (y0 + i / w) as f32 + 0.5);
-                            if i % w == 0 {
-                                row.clear();
-                                row.extend(folk.iter().filter(|f| (f.2 - y).abs() < f.3));
+        share_out(parts, out.chunks_mut(band * w), |job| {
+            let mut row = vec![];
+            while let Some((n, part)) = job() {
+                let y0 = n * band;
+                for (i, o) in part.iter_mut().enumerate() {
+                    let (x, y) = ((i % w) as f32 + 0.5, (y0 + i / w) as f32 + 0.5);
+                    if i % w == 0 {
+                        row.clear();
+                        row.extend(folk.iter().filter(|f| (f.2 - y).abs() < f.3));
+                    }
+                    let (u, v) = ((x - w as f32 / 2.0) * k, (h as f32 / 2.0 - y) * k);
+                    let d = unit(add(add(ahead, right, u), up, v));
+                    let mut body: Option<(f32, V, V)> = None;
+                    for f in row.iter().filter(|f| (f.1 - x).abs() < f.3) {
+                        if let Some((far, c)) = f.0.hit(eye.at, d) {
+                            if body.is_none_or(|b| far < b.0) {
+                                body = Some((far, c, f.0.at));
                             }
-                            let (u, v) = ((x - w as f32 / 2.0) * k, (h as f32 / 2.0 - y) * k);
-                            let d = unit(add(add(ahead, right, u), up, v));
-                            let mut body: Option<(f32, V, V)> = None;
-                            for f in row.iter().filter(|f| (f.1 - x).abs() < f.3) {
-                                if let Some((far, c)) = f.0.hit(eye.at, d) {
-                                    if body.is_none_or(|b| far < b.0) {
-                                        body = Some((far, c, f.0.at));
-                                    }
-                                }
-                            }
-                            let c = me.look(eye.at, d, body, t);
-                            // A soft curve keeps torches from burning out.
-                            let c = c.map(|v| ((v / (1.0 + v * 0.18)).clamp(0.0, 1.0) * 255.0) as u32);
-                            *o = 0xff00_0000 | c[0] << 16 | c[1] << 8 | c[2];
                         }
                     }
-                });
+                    let (far, c) = me.look(eye.at, d, body, t);
+                    let c = if weather { me.falling(d, far, t, c) } else { c };
+                    // A soft curve keeps torches from burning out.
+                    let c = c.map(|v| ((v / (1.0 + v * 0.18)).clamp(0.0, 1.0) * 255.0) as u32);
+                    *o = 0xff00_0000 | c[0] << 16 | c[1] << 8 | c[2];
+                }
             }
         });
         self.out = out;
     }
 
     fn sky(&self, d: V, eye: V, t: f32) -> V {
+        let (a, m) = (&self.air, self.sun);
         let up = d[1].max(0.0);
-        let mut c = mix(rgb(0x1a2a4c), rgb(0x060a1a), smooth(up * 2.0));
-        // The last light of the day on the horizon.
-        c = mix(c, rgb(0x4a2a3c), (1.0 - up * 5.0).clamp(0.0, 1.0) * (0.5 + 0.5 * dot(unit([d[0], 0.0, d[2]]), [0.6, 0.0, 0.8])).powi(2) * 0.8);
-        // Square stars, which turn with the moon.
-        let (s, k) = self.turned.sin_cos();
-        let r = [d[0] * k - d[2] * s, d[1], d[0] * s + d[2] * k];
-        let q = r.map(|v| (v * 130.0).floor() as i32);
-        let s = hash(q[0], q[1] * 977 + q[2], 91);
-        if s.is_multiple_of(211) && up > 0.05 {
-            c = add(c, rgb(0xcfdcff), (0.35 + 0.45 * (t * 1.3 + (s >> 9) as f32).sin()).max(0.0));
-        }
-        // A square moon with a glow.
-        let (s0, c0) = self.turned.sin_cos();
-        let m = unit([s0, 0.27, c0]);
-        let (mr, mu) = (unit([m[2], 0.0, -m[0]]), [0.0, 1.0, 0.0]);
-        if dot(d, m) > 0.0 {
-            let (a, b) = (dot(d, mr) / 0.075, (dot(d, mu) - m[1]) / 0.075);
-            let far = a.abs().max(b.abs());
-            if far < 1.0 {
-                let (i, j) = (((a + 1.0) * 4.0) as i32, ((b + 1.0) * 4.0) as i32);
-                c = if share(i, j, 95) > 0.72 { rgb(0xa8b4c8) } else { rgb(0xdfe6f0) }.map(|v| v * 0.85);
-            } else {
-                c = add(c, rgb(0x5a78b0), (1.0 - far / 2.6).max(0.0).powi(2) * 0.4);
+        let mut c = mix(a.low, a.high, smooth(up * 2.0));
+        // The horizon is brightest under the sun.
+        c = mix(c, a.glow, (1.0 - up * 4.0).clamp(0.0, 1.0) * (0.5 + 0.5 * dot(unit([d[0], 0.0, d[2]]), unit([m[0], 0.0, m[2]]))).powi(3) * 0.85);
+        if a.stars > 0.0 && up > 0.05 {
+            let q = d.map(|v| (v * 130.0).floor() as i32);
+            let s = hash(q[0], q[1] * 977 + q[2], 91);
+            if s.is_multiple_of(211) {
+                c = add(c, rgb(0xcfdcff), (0.35 + 0.45 * (t * 1.3 + (s >> 9) as f32).sin()).max(0.0) * a.stars);
             }
         }
-        // Flat clouds of blocks.
+        // A square sun or moon with a glow.
+        if a.disc != 0.0 && dot(d, m) > 0.0 {
+            let (mr, on) = (unit([m[2], 0.0, -m[0]]), a.disc.abs());
+            let (x, y) = (dot(d, mr) / 0.075, (d[1] - m[1]) / 0.075);
+            let far = x.abs().max(y.abs());
+            if far < 1.0 {
+                let (i, j) = (((x + 1.0) * 4.0) as i32, ((y + 1.0) * 4.0) as i32);
+                let own = if a.disc < 0.0 {
+                    if share(i, j, 95) > 0.72 { rgb(0xa8b4c8) } else { rgb(0xdfe6f0) }.map(|v| v * 0.85)
+                } else if far > 0.75 {
+                    mix(rgb(0xffd890), a.sun, 0.5)
+                } else {
+                    mix(rgb(0xfff0c0), a.sun, 0.25)
+                };
+                c = mix(c, own, on);
+            } else {
+                let tone = if a.disc < 0.0 { rgb(0x5a78b0) } else { a.sun };
+                c = add(c, tone, (1.0 - far / 3.4).max(0.0).powi(2) * 0.4 * on);
+            }
+        }
+        // Flat clouds of blocks. The wind blows against the flight, so they never stand still.
         if d[1] > 0.02 {
             let k = (78.0 - eye[1]) / d[1];
-            let (x, z) = ((eye[0] + d[0] * k + t * 1.1) / 11.0, (eye[2] + d[2] * k) / 11.0);
-            if cloud([x.floor(), 3.0, z.floor()], 0.23) > 0.60 {
-                c = mix(c, rgb(0x323e54), 0.55 * (1.0 - k / 620.0).clamp(0.0, 1.0));
+            let (x, z) = ((eye[0] + d[0] * k + t * 3.8 * self.way.0) / 11.0, (eye[2] + d[2] * k + t * 3.8 * self.way.1) / 11.0);
+            if cloud([x.floor(), 3.0, z.floor()], 0.23) > a.cover {
+                c = mix(c, a.cloud, a.thick * (1.0 - k / 620.0).clamp(0.0, 1.0));
             }
         }
         c
     }
 
-    fn look(&self, from: V, d: V, body: Option<(f32, V, V)>, t: f32) -> V {
+    fn look(&self, from: V, d: V, body: Option<(f32, V, V)>, t: f32) -> (f32, V) {
         let end = self.far;
         let near = body.map_or(end, |b| b.0);
         if from[1] > self.peak as f32 + 1.0 && d[1] >= 0.0 && body.is_none() {
-            return self.sky(d, from, t);
+            return (end, self.sky(d, from, t));
         }
         let mut cell = from.map(|v| v.floor() as i32);
         let step = d.map(|v| if v > 0.0 { 1 } else { -1 });
@@ -709,7 +1005,8 @@ impl World {
                         let up = unit([d[0] + wave, -d[1], d[2] + wave]);
                         let mirror = self.sky(up, p, t);
                         let g = self.glow[self.spot(cell[0], (cell[1] + 1).min(TALL - 1), cell[2])] as f32 / 14.0;
-                        let tone = add(mix(rgb(0x0c2448), mirror, 0.3 + 0.6 * (1.0 + d[1]).powi(3)), rgb(0xff9a3c), g * g * 0.35);
+                        let deep = mix(rgb(0x0a1e3c), self.air.low, 0.35);
+                        let tone = add(mix(deep, mirror, 0.3 + 0.6 * (1.0 + d[1]).powi(3)), rgb(0xff9a3c), g * g * 0.35);
                         water = Some((far, tone));
                     }
                 }
@@ -721,44 +1018,28 @@ impl World {
                 }
                 B::Fence => {
                     if let Some(c) = post(from, d, cell, 0.16, 1.0) {
-                        color = Some((c.0, self.shade(b, cell, 0, add(from, d, c.0), 0.8)));
+                        color = Some((c.0, self.shade(b, cell, add(from, d, c.0), [if d[0] > 0.0 { -1.0 } else { 1.0 }, 0.0, 0.0])));
                         break;
                     }
                 }
-                B::Tuft => {
-                    if let Some((k, c)) = self.tuft(from, d, cell) {
+                B::Tuft | B::Fern | B::Shrub | B::Weed => {
+                    if let Some((k, c)) = self.tuft(b, from, d, cell) {
                         color = Some((k, c));
                         break;
                     }
                 }
                 _ => {
                     let p = add(from, d, far);
-                    let soft = matches!(b, B::Leaves | B::Blossom);
-                    let hole = soft && {
+                    let hole = leafy(b) && {
                         let (u, v) = flat(p, axis);
                         share(u + b as i32, v, 97) > 0.8
                     };
                     if !hole {
                         let mut air = cell;
                         air[axis] -= step[axis];
-                        color = Some((
-                            far,
-                            self.shade(
-                                b,
-                                air,
-                                if axis == 1 {
-                                    if d[1] < 0.0 {
-                                        1
-                                    } else {
-                                        2
-                                    }
-                                } else {
-                                    0
-                                },
-                                p,
-                                [0.8, 1.0, 0.62][axis],
-                            ),
-                        ));
+                        let mut n = [0.0; 3];
+                        n[axis] = -step[axis] as f32;
+                        color = Some((far, self.shade(b, air, p, n)));
                         break;
                     }
                 }
@@ -781,36 +1062,43 @@ impl World {
             _ => (end, [0.0; 3]),
         };
         // Everything fades into the sky with distance.
-        let haze = |k: f32| smooth((k / end - 0.48) / 0.5);
+        let from_ = self.air.haze;
+        let haze = |k: f32| smooth((k / end - from_) / (0.98 - from_));
         let veil = |c: V, k: f32| if haze(k) > 0.0 { mix(c, self.sky(d, from, t), haze(k)) } else { c };
         match water {
-            Some((at, tone)) => veil(mix(c, tone, (0.62 + (k - at) * 0.12).min(0.95)), at),
-            None => veil(c, k),
+            Some((at, tone)) => (at, veil(mix(c, tone, (0.62 + (k - at) * 0.12).min(0.95)), at)),
+            None => (k, veil(c, k)),
         }
     }
 
     fn dress(&self, (c, at): (V, V)) -> V {
         let q = [at[0].floor() as i32, (at[1] + 0.5) as i32, at[2].floor() as i32];
         let g = self.glow[self.spot(q[0], q[1].min(TALL - 1), q[2])] as f32 / 14.0;
-        let l = self.under(g, 1.0, 1.0);
+        // Lanterns shine by themselves.
+        if c[0] > 1.0 {
+            return c;
+        }
+        let sun = if self.air.sun[0] > 0.15 { self.sunny(add(at, [0.0, 1.3, 0.0], 1.0)) } else { 0.5 };
+        let l = self.under(g, 1.0, 0.95, sun * 0.75);
         std::array::from_fn(|i| c[i] * l[i])
     }
 
-    /// Moonlight and torchlight together.
-    fn under(&self, torch: f32, open: f32, side: f32) -> V {
-        let m = open * side;
-        let f = torch.powf(1.7) * 1.35;
-        [0.30 * m + 1.12 * f + 0.02, 0.37 * m + 0.74 * f + 0.025, 0.54 * m + 0.36 * f + 0.045]
+    /// Light from the sky, from torches and from the sun or moon together.
+    fn under(&self, torch: f32, open: f32, side: f32, sun: f32) -> V {
+        let (a, m) = (&self.air, open * side);
+        let f = torch.powf(1.7) * 1.35 * a.torch;
+        let warm = [1.12, 0.74, 0.36];
+        std::array::from_fn(|i| a.shade[i] * m * 1.25 + a.sun[i] * sun + warm[i] * f + [0.02, 0.025, 0.045][i])
     }
 
     /// The colour of a point on a block. "air" is the empty cell in front of it.
-    fn shade(&self, b: B, air: [i32; 3], face: usize, p: V, side: f32) -> V {
-        let axis = if face > 0 {
-            1
+    fn shade(&self, b: B, air: [i32; 3], p: V, n: V) -> V {
+        let (axis, face) = if n[1] != 0.0 {
+            (1, if n[1] > 0.0 { 1 } else { 2 })
         } else if (p[0] - p[0].round()).abs() < (p[2] - p[2].round()).abs() {
-            0
+            (0, 0)
         } else {
-            2
+            (2, 0)
         };
         let (u, v) = flat(p, axis);
         let i = (b as usize * 3 + face) * 256 + ((v & 15) * 16 + (u & 15)) as usize;
@@ -836,12 +1124,22 @@ impl World {
                 open += k * if q[1] > top { 1.0 } else { 0.34 };
             }
         }
-        let l = self.under(torch / total, open / total, side);
+        let side = [0.8, if n[1] > 0.0 { 1.0 } else { 0.55 }, 0.62][axis];
+        let k = dot(n, self.sun);
+        let sun = if k <= 0.0 || self.air.sun[0] < 0.01 {
+            0.0
+        } else if self.air.sun[0] < 0.15 {
+            // Moonlight is too weak for sharp shadows.
+            open / total * k.sqrt()
+        } else {
+            self.sunny(add(p, n, 0.02)) * k.sqrt()
+        };
+        let l = self.under(torch / total, open / total, side, sun);
         std::array::from_fn(|i| c[i] * l[i])
     }
 
     /// Grass blades and flowers on two crossed planes.
-    fn tuft(&self, from: V, d: V, cell: [i32; 3]) -> Option<(f32, V)> {
+    fn tuft(&self, b: B, from: V, d: V, cell: [i32; 3]) -> Option<(f32, V)> {
         let o = [from[0] - cell[0] as f32 - 0.5, from[1] - cell[1] as f32, from[2] - cell[2] as f32 - 0.5];
         let q = hash(cell[0], cell[2], 99);
         for s in [1.0f32, -1.0] {
@@ -849,16 +1147,35 @@ impl World {
             let p = add(o, d, k);
             if k > 0.0 && p[0].abs() < 0.5 && p[2].abs() < 0.5 && (0.0..1.0).contains(&p[1]) {
                 let (u, v) = (((p[0] + 0.5) * 16.0) as i32, (p[1] * 16.0) as i32);
-                let flower = q.is_multiple_of(5);
-                let on = if flower {
+                let flower = b == B::Tuft && q.is_multiple_of(4);
+                let on = if b == B::Shrub {
+                    // Dry twigs that fork.
+                    let up = v - 2;
+                    v < 3 && (u - 8).abs() < 1 || (0..9).contains(&up) && ((u - 8).abs() == up / 2 + 1 || (u - 8).abs() == up / 3) && share(u, v, q & 15) > 0.2
+                } else if b == B::Fern {
+                    // Broad leaves that hang to both sides.
+                    let out = (u - 8).abs();
+                    v < 13 - out && (v + out + (q & 1) as i32) % 3 != 0 && v > out / 3
+                } else if flower {
                     (u - 8).abs() < 1 && v < 9 || (u - 8).pow(2) + (v - 10).pow(2) < 6
                 } else {
                     v < 3 + (share(u, q as i32 & 7, 98) * 10.0) as i32 && share(u, 3, 96) > 0.25
                 };
                 if on {
-                    let c = if flower && v >= 8 { [0xe84a4a, 0xf0d040, 0x7aa0f0, 0xf0f0f0][(q >> 5) as usize % 4] } else { [0x4f8a35, 0x67a844][(u & 1) as usize] };
+                    let c = if flower && v >= 8 {
+                        [0xe84a4a, 0xf0d040, 0x7aa0f0, 0xf0f0f0][(q >> 5) as usize % 4]
+                    } else {
+                        let list: [u32; 2] = match b {
+                            B::Fern => [0x2f6a34, 0x468a40],
+                            B::Shrub => [0x7a5a34, 0x8c6a40],
+                            B::Weed => [0x9a6a2c, 0xb88a3a],
+                            _ => [0x4f8a35, 0x67a844],
+                        };
+                        list[(u & 1) as usize]
+                    };
                     let g = self.glow[self.spot(cell[0], cell[1], cell[2])] as f32 / 14.0;
-                    let l = self.under(g, 1.0, 0.9);
+                    let sun = if self.air.sun[0] > 0.15 { self.sunny([cell[0] as f32 + 0.5, cell[1] as f32 + 0.6, cell[2] as f32 + 0.5]) } else { 0.5 };
+                    let l = self.under(g, 1.0, 0.9, sun * 0.75);
                     let c = rgb(c);
                     return Some((k, std::array::from_fn(|i| c[i] * l[i])));
                 }
@@ -868,7 +1185,7 @@ impl World {
     }
 }
 
-const KINDS: [B; 20] = [
+const KINDS: [B; 37] = [
     B::Air,
     B::Grass,
     B::Dirt,
@@ -889,11 +1206,35 @@ const KINDS: [B; 20] = [
     B::Tuft,
     B::Lamp,
     B::Snow,
+    B::Cactus,
+    B::Brick,
+    B::Cloth,
+    B::Moss,
+    B::Slate,
+    B::Pine,
+    B::Amber,
+    B::Rust,
+    B::Dry,
+    B::Thatch,
+    B::Ice,
+    B::Pumpkin,
+    B::Fern,
+    B::Shrub,
+    B::Weed,
+    B::Dark,
+    B::Frost,
 ];
 
+/// Grass, flowers and twigs, which one can walk through.
+fn plant(b: B) -> bool {
+    matches!(b, B::Tuft | B::Fern | B::Shrub | B::Weed)
+}
+fn leafy(b: B) -> bool {
+    matches!(b, B::Leaves | B::Blossom | B::Dark | B::Pine | B::Amber | B::Rust)
+}
 /// Whether it stops light.
 fn solid(b: B) -> bool {
-    !matches!(b, B::Air | B::Water | B::Torch | B::Fence | B::Tuft | B::Leaves | B::Blossom | B::Pane | B::Lamp)
+    !(leafy(b) || plant(b) || matches!(b, B::Air | B::Water | B::Torch | B::Fence | B::Pane | B::Lamp | B::Pumpkin))
 }
 
 /// Texture pixel of a point on a side that faces along an axis.
@@ -940,9 +1281,13 @@ impl Walker {
                 if best.is_none_or(|b| k < b.0) {
                     let q = add(add(o, d, k), p.mid, -1.0);
                     let px = |i: usize| (((q[i] / p.half[i]) + 1.0) * 4.0).clamp(0.0, 7.9) as i32;
+                    if p.face == 3 {
+                        best = Some((k, rgb(p.color).map(|v| v * 1.1)));
+                        continue;
+                    }
                     let mut c = rgb(p.color);
                     let grain = share(px(0) + px(2) * 9, px(1) + side as i32 * 9, p.color);
-                    c = c.map(|v| v * (0.86 + 0.22 * grain) * [0.84, 1.0, 0.94][side]);
+                    c = c.map(|v| (v * (0.86 + 0.22 * grain) * [0.84, 1.0, 0.94][side]).min(0.99));
                     if p.face > 0 && side == 2 && d[2] < 0.0 {
                         let (u, v) = (px(0), px(1));
                         if v == 4 && (u == 1 || u == 6) {
@@ -960,40 +1305,6 @@ impl Walker {
         best
     }
 }
-
-fn person(q: u32, step: f32) -> (Vec<Part>, f32) {
-    let shirt = [0x3f7ac0, 0xb84a3a, 0x4f9a50, 0xc89a3a, 0x8a5ab0, 0x3a9a9a][(q >> 3) as usize % 6];
-    let skin = [0xe8b890, 0xb87c50, 0x805030][(q >> 7) as usize % 3];
-    let hat = [0x6a4424, 0x2a2430, 0xd8c070][(q >> 10) as usize % 3];
-    let p = |mid: V, half: V, color: u32, face: u8| Part { mid, half, color, face };
-    (
-        vec![
-            p([-0.12, 0.33, step], [0.11, 0.33, 0.12], 0x3a4060, 0),
-            p([0.12, 0.33, -step], [0.11, 0.33, 0.12], 0x343a58, 0),
-            p([0.0, 0.98, 0.0], [0.25, 0.32, 0.14], shirt, 0),
-            p([-0.33, 1.0, -step], [0.08, 0.3, 0.1], shirt, 0),
-            p([0.33, 1.0, step], [0.08, 0.3, 0.1], shirt, 0),
-            p([0.0, 1.54, 0.0], [0.24, 0.24, 0.24], skin, 1),
-            p([0.0, 1.8, -0.01], [0.27, 0.06, 0.27], hat, 0),
-        ],
-        1.35,
-    )
-}
-
-/// A sheep, a cow, a pig or a hen.
-fn beast(q: u32, step: f32) -> (Vec<Part>, f32) {
-    let p = |mid: V, half: V, color: u32, face: u8| Part { mid, half, color, face };
-    let (coat, skin, k) = [(0xe8e4dc, 0xd8b8a0, 1.0), (0x5a3c28, 0x6a4a34, 1.15), (0xe8a0a0, 0xe8a0a0, 0.8), (0xf4f0e8, 0xf0e8d8, 0.5)][(q >> 3) as usize % 4];
-    let v = |a: V| a.map(|x| x * k);
-    let mut o = vec![p(v([0.0, 0.8, 0.0]), v([0.32, 0.3, 0.52]), coat, 0), p(v([0.0, 1.05, 0.66]), v([0.2, 0.2, 0.2]), skin, 2)];
-    for (x, z, s) in [(-0.2, 0.36, 1.0), (0.2, 0.36, -1.0), (-0.2, -0.36, -1.0), (0.2, -0.36, 1.0)] {
-        o.push(p(v([x, 0.26, z + step * s]), v([0.09, 0.26, 0.09]), skin, 0));
-    }
-    (o, 1.3)
-}
-
-/// Seconds the sky needs for one turn, at normal speed.
-const DAY: f32 = 225.0;
 
 /// The screensaver: a slow flight past villages, sideways, so that everything keeps moving.
 pub struct Blocks {
@@ -1031,7 +1342,7 @@ impl Blocks {
     /// The height at which it clears everything around a place.
     fn clear(w: &World, x: f32, z: f32, dir: (f32, f32)) -> f32 {
         let ground = (-1..=5).map(|i| w.high((x + dir.0 * i as f32 * 7.0) as i32, (z + dir.1 * i as f32 * 7.0) as i32)).max().unwrap_or(SEA);
-        ground.max(SEA) as f32 + 11.5
+        ground.max(SEA) as f32 + 12.5
     }
 
     pub fn frame(&mut self, c: &mut dyn Canvas, k: &Tick) {
@@ -1041,9 +1352,12 @@ impl Blocks {
         let small = self.place == Place::Thumb;
         let (w, h) = c.size();
         if self.world.is_none() {
-            let world = World::new(self.seed, if small { 8 } else { 16 });
-            // It begins beside a village.
-            let (x, z, _) = (0..50).find_map(|i| world.village(i * 76 + 40, 40)).unwrap_or((40, 40, SEA));
+            // On average the flight turns a little from where it begins.
+            let mut world = World::new(self.seed, if small { 8 } else { 16 }, (self.heading + 0.1).sin_cos());
+            // It begins beside a village on a sunny day.
+            let first = |w: &World| (0..50).find_map(|i| w.village(i * 76 + 40, 40)).unwrap_or((40, 40, SEA));
+            let (x, z, _) = first(&world);
+            world.zero = world.along(x as f32, z as f32) - 62.0;
             let look = self.heading - ASIDE;
             self.at = (x as f32 - look.sin() * 34.0, z as f32 - look.cos() * 34.0);
             self.high = Self::clear(&world, self.at.0, self.at.1, (0.0, 0.0));
@@ -1068,11 +1382,12 @@ impl Blocks {
             let px = c.scale();
             let step = if self.place == Place::Full { (h * px / 360.0).ceil().max(1.0) as usize } else { px.round().max(1.0) as usize } + self.pace.coarse;
             self.size = (((w * px) as usize / step).max(8), ((h * px) as usize / step).max(8));
-            world.turned = -self.flow * std::f32::consts::TAU / DAY;
             world.crowd = o.amount;
             let began = std::time::Instant::now();
             let eye = Eye { at: [self.at.0, self.high, self.at.1], yaw: self.heading - ASIDE, pitch: -0.2 };
-            world.draw(&eye, self.size.0, self.size.1, self.flow);
+            // The small picture stays where it is, and only its weather changes.
+            let s = if small { 95.0 + (self.flow / 20.0).fract() * round() } else { world.along(self.at.0, self.at.1) };
+            world.draw(&eye, s, self.size.0, self.size.1, self.flow);
             self.pace.spent(began);
         }
         c.picture([0.0, 0.0, w, h], self.size, &world.out, true);
@@ -1094,7 +1409,34 @@ mod tests {
     #[test]
     #[ignore = "draws pictures to look at"]
     fn film() {
-        crate::savers::scene::film(SaverKind::BlockWorld, "film-blocks", 8.0, 18.0);
+        crate::savers::scene::film(SaverKind::BlockWorld, "film-blocks", 26.0, 32.0);
+    }
+
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn pictures() {
+        let mut start = 0.0;
+        for (i, (land, long)) in LANDS.into_iter().enumerate() {
+            let mut w = World::new(12345, 16, (0.6, 0.8));
+            // The village nearest to the middle of this land.
+            let goal = start + long * 0.45;
+            start += long;
+            let far = |v: &(i32, i32, i32)| (w.along(v.0 as f32, v.1 as f32) - goal).abs();
+            let v = (0..400).filter_map(|i| w.village(i % 20 * 76 + 40, i / 20 * 76 + 40)).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+            let yaw = 0.6f32.atan2(0.8) - ASIDE + 0.25;
+            let at = [v.0 as f32 - yaw.sin() * 34.0, 0.0, v.1 as f32 - yaw.cos() * 34.0];
+            let eye = Eye { at: [at[0], Blocks::clear(&w, at[0], at[2], (0.0, 0.0)), at[2]], yaw, pitch: -0.2 };
+            let s = w.along(at[0], at[2]);
+            w.crowd = 1.0;
+            let began = std::time::Instant::now();
+            w.draw(&eye, s, 640, 360, 20.0);
+            let first = began.elapsed().as_millis();
+            w.draw(&eye, s, 640, 360, 20.0);
+            println!("{land:?}: {first} ms, then {} ms", began.elapsed().as_millis() - first);
+            let mut p = crate::paint::Paint::new(960, 540, 1.0);
+            p.picture([0.0, 0.0, 960.0, 540.0], (640, 360), &w.out, true);
+            p.save(&format!("land-{i}"));
+        }
     }
 
     #[test]
@@ -1102,7 +1444,8 @@ mod tests {
         let cfg = crate::config::Config::default();
         let now = crate::savers::Now::default();
         let mut s = Blocks::new(Place::Full, 4);
-        for f in 0..3000 {
+        // Long enough to pass through all the lands.
+        for f in 0..4300 {
             let mut c = crate::canvas::fake::Fake::new(48.0, 27.0);
             s.frame(&mut c, &Tick { cfg: &cfg, now: &now, t: f as f64 * 0.1, dt: 0.1, calm: false });
             let w = s.world.as_ref().unwrap();

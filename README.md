@@ -69,12 +69,12 @@ The screen can still turn off if you press the power button, close the lid, or l
 | Summer | A sun crossing the sea, then fireflies at night |
 | Fall | Leaves on the wind |
 | Winter | Snow and ice crystals |
-| Last Light | Two Earths that circle each other, collide, melt into one and cool into a new world |
+| Last Light | Two Earths drift together and collide, their pieces fly apart, and a new Earth is put together from both. Then the next one comes |
 | Christmas | A tree of coloured lights turning in the snow |
 | Pixel Town | An old town at night in pixel art, with people going about their evening |
-| Block World | A flight over a world of cubes, past villages, woods and water |
+| Block World | A flight over a world of cubes, from sunny meadows into rain, desert, night, snow and autumn woods, each with its own people and animals |
 
-OLED screens can wear unevenly when the same pixels stay lit, so nothing here holds still. Pixel Town and Block World fill the whole screen, so they play at night, stay dim and never stop moving. The other nine leave most of the screen black. In Matrix, the clock and message form out of the rain, wash away, and return somewhere else. In all the others, the text moves slowly, fades out and comes back in a new place.
+OLED screens can wear unevenly when the same pixels stay lit, so nothing here holds still. Pixel Town and Block World fill the whole screen, so they never stop moving. Pixel Town plays at night and stays dim. In Block World the sun does shine, for about a minute out of every six, under a deep blue sky. The other nine leave most of the screen black. In Matrix, the clock and message form out of the rain, wash away, and return somewhere else. In all the others, the text moves slowly, fades out and comes back in a new place.
 
 The time, the date, your own message and, on a laptop, the battery can be turned on or off for each one. Each can also use any font installed on your PC. In Matrix, the font applies to the message and the date, because the clock is made of rain.
 
@@ -82,7 +82,7 @@ A moving screensaver lowers the risk of uneven wear. It cannot rule it out, and 
 
 ### The island on OLED screens
 
-The resting island dims after a few seconds. Every 45 seconds it sinks into the top edge, slides once around the screen as a black drop, and falls back into its place in the middle. After each lap its eye and its text swap sides and sit a little higher or lower, so that nothing stays lit in one spot. Clicks go through the drop, and pointing at the island's place ends the lap at once. **Idle animation** in the settings offers other animations, or none. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
+The resting island dims after a few seconds. Every 45 seconds it melts into black goo that clings to the top edge, gathers into a heavy drop, and falls back into its shape. After that its eye and its text swap sides and sit a little higher or lower, so that nothing stays lit in one spot. Clicks go through the goo, and pointing at the island's place ends the animation at once. **Idle animation** in the settings offers other animations, or none. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
 
 ### Commands
 

@@ -179,7 +179,7 @@ pub fn run(dir: &str) -> Result<()> {
         st.shoot(&mut i, &format!("options-{}", k.key()))?;
     }
 
-    // The lap around the screen, over something like a wallpaper.
+    // The goo at the top edge, over something like a wallpaper.
     let (w, h) = (1280i32, 690i32);
     let mut s = Surface::new(w, h)?;
     let mut i = make(Config { color: 0x7be3a0, ..Default::default() });
@@ -197,7 +197,7 @@ pub fn run(dir: &str) -> Result<()> {
             i.draw(p)
         })?;
         let stride = s.w as usize;
-        png(&format!("{dir}/lap-{f:03}.png"), w as usize, h as usize, stride, s.pixels());
+        png(&format!("{dir}/goo-{f:03}.png"), w as usize, h as usize, stride, s.pixels());
     }
 
     // Full screens, large enough to judge.
@@ -218,12 +218,18 @@ pub fn run(dir: &str) -> Result<()> {
         ("fall", SaverKind::Fall, 5.0),
         ("winter", SaverKind::Winter, 5.0),
         ("last_light", SaverKind::LastLight, 16.0),
-        ("last_light-hit", SaverKind::LastLight, 31.5),
-        ("last_light-molten", SaverKind::LastLight, 42.0),
+        ("last_light-touch", SaverKind::LastLight, 20.2),
+        ("last_light-hit", SaverKind::LastLight, 21.8),
+        ("last_light-pieces", SaverKind::LastLight, 26.0),
+        ("last_light-new", SaverKind::LastLight, 39.0),
         ("pixel_town", SaverKind::PixelTown, 5.0),
         ("pixel_town-later", SaverKind::PixelTown, 60.0),
         ("block_world", SaverKind::BlockWorld, 5.0),
-        ("block_world-later", SaverKind::BlockWorld, 45.0),
+        ("block_world-rain", SaverKind::BlockWorld, 78.0),
+        ("block_world-desert", SaverKind::BlockWorld, 143.0),
+        ("block_world-night", SaverKind::BlockWorld, 209.0),
+        ("block_world-snow", SaverKind::BlockWorld, 278.0),
+        ("block_world-autumn", SaverKind::BlockWorld, 345.0),
         ("christmas", SaverKind::Christmas, 5.0),
         ("christmas-georgia", SaverKind::Christmas, 20.0),
     ] {
@@ -241,9 +247,11 @@ pub fn run(dir: &str) -> Result<()> {
         let now = moment();
         let mut t = 50.0;
         while t < 50.0 + secs {
-            let tick = Tick { cfg: &cfg, now: &now, t, dt: 0.033, calm: false };
+            // Long flights are drawn in large steps until shortly before the picture.
+            let dt = if secs > 70.0 && t < 48.0 + secs { 0.5 } else { 0.033 };
+            let tick = Tick { cfg: &cfg, now: &now, t, dt: dt as f32, calm: false };
             st.soft.paint(&s, w, h, Eyepiece { scale: 1.0, x: 0.0, y: 0.0, w: w as f32, h: h as f32 }, |p| v.frame(p, &tick))?;
-            t += 0.033;
+            t += dt;
         }
         let stride = s.w as usize;
         png(&format!("{dir}/saver-{n}.png"), w as usize, h as usize, stride, s.pixels());
