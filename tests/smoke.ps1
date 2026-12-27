@@ -136,6 +136,16 @@ if ($env:GITHUB_ACTIONS) {
   $middle = ($r.L + $r.R) / 2
   Check 'the island clings to the top edge' { $r = [Win]::Rect('WakeisleIsland'); $r.T -eq 0 -and $r.R - $r.L -ge 150 }
   Check 'the island is back in the centre' { $r = [Win]::Rect('WakeisleIsland'); $r.T -lt 30 -and $r.R - $r.L -lt 100 -and [Math]::Abs(($r.L + $r.R) / 2 - $middle) -le 1 }
+
+  # Pointing at it must not keep the mouse from what is behind it, such as the tabs of a browser.
+  $y = [int](($r.T + $r.B) / 2)
+  Check 'the resting island is under the mouse' { [Win]::Touches('WakeisleIsland', $middle, $y) }
+  [void][Win]::SetCursorPos($middle, $y)
+  Check 'the island makes way for the mouse' { $r = [Win]::Rect('WakeisleIsland'); $r.B -le 14 -and -not [Win]::Touches('WakeisleIsland', $middle, $y) }
+  [void][Win]::SetCursorPos($middle, 0)
+  Check 'holding the top edge calls it back' { $r = [Win]::Rect('WakeisleIsland'); $r.B - $r.T -ge 40 -and [Win]::Touches('WakeisleIsland', $middle, 30) }
+  [void][Win]::SetCursorPos(300, 400)
+  Check 'it rests again when the mouse has left' { $r = [Win]::Rect('WakeisleIsland'); $r.R - $r.L -lt 100 -and [Win]::Touches('WakeisleIsland', $middle, $y) }
   Send '--quit'
   Check 'the island quits after that' { $p.HasExited }
 }

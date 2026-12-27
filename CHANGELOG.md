@@ -4,6 +4,13 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-27
+
+### Changed
+
+- The island makes way for the mouse. When you point at it, it pulls itself up into the top edge as goo that parts around the mouse, and clicks reach what was behind it, such as the close button of a tab. Hold the mouse at the very top edge for a moment to bring the island back, ready to click. To have it open when you point at it, as before, turn off **Make way for the mouse** in the settings.
+- With keep awake off, the island now sleepwalks through its idle animation. Its eye is thrown open when it hits the top edge, looks around in full colour, nods off, and is fast asleep again when it drops.
+
 ## [0.5.0] - 2026-12-26
 
 ### Changed

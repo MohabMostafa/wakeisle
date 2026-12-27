@@ -334,7 +334,7 @@ impl App {
                     }
                 }
                 let (p, sx) = self.unit(x, y);
-                self.isle.pointer_move(p, sx);
+                self.isle.touch(p, sx);
             }
             Ev::Leave => self.isle.pointer_leave(),
             Ev::Down(x, y) => {
@@ -594,12 +594,10 @@ impl App {
             if t - self.polled >= 1.0 {
                 self.poll(t);
             }
-            if self.isle.loose() {
-                // Clicks pass through the drop, so look for the mouse where the island belongs.
+            if self.isle.watching() {
+                // Clicks pass through the goo, so look for the mouse where the island belongs.
                 let (p, s) = (sys::cursor(), self.mon.scale);
-                if self.isle.at_home((p.x - self.mon.work.left) as f32 / s, (p.y - self.mon.work.top) as f32 / s) {
-                    self.isle.recall();
-                }
+                self.isle.watch((p.x - self.mon.work.left) as f32 / s, (p.y - self.mon.work.top) as f32 / s);
             }
             self.isle.tick();
             if self.isle.open && self.clicked_outside() && self.edit.is_none() {
@@ -637,6 +635,8 @@ impl App {
                 let mut wait = self.isle.due().min(1.0 - (t - self.polled));
                 if self.isle.open {
                     wait = wait.min(0.05);
+                } else if self.isle.watching() {
+                    wait = wait.min(0.03);
                 }
                 let ms = (wait.max(0.0) * 1000.0).ceil() as u32;
                 unsafe { MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };

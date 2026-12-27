@@ -130,6 +130,8 @@ pub struct Config {
     pub idle: i32,
     pub dim: bool,
     pub hide: bool,
+    /// Melt into the top edge when the mouse comes, so that it reaches what is behind the island.
+    pub make_way: bool,
     pub verbose: bool,
     /// The monitor the island is on.
     pub monitor: String,
@@ -161,6 +163,7 @@ impl Default for Config {
             idle: 5,
             dim: true,
             hide: false,
+            make_way: true,
             verbose: false,
             monitor: String::new(),
             font: String::new(),
@@ -219,6 +222,7 @@ impl Config {
         put("idle", self.idle.to_string());
         put("dim", self.dim.to_string());
         put("hide", self.hide.to_string());
+        put("make_way", self.make_way.to_string());
         put("detailed_log", self.verbose.to_string());
         put("monitor", self.monitor.clone());
         put("island.font", self.font.clone());
@@ -290,6 +294,7 @@ impl Config {
             "idle" => self.idle = whole(v, 0, 240)?,
             "dim" => self.dim = v.parse().ok()?,
             "hide" => self.hide = v.parse().ok()?,
+            "make_way" => self.make_way = v.parse().ok()?,
             "detailed_log" => self.verbose = v.parse().ok()?,
             "monitor" => self.monitor = v.chars().take(64).collect(),
             // Saved until 0.2.0. The island now stays in the centre.
@@ -346,7 +351,7 @@ mod tests {
     use super::*;
     #[test]
     fn survives_a_round_trip() {
-        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, ..Default::default() };
+        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, make_way: false, ..Default::default() };
         c.text[1].message = "a = b # not a comment, سأعود".into();
         c.text[2].h24 = false;
         c.glyphs = 2;

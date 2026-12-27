@@ -66,6 +66,21 @@ pub struct Shape {
     /// Where it looks, and how far it is open.
     pub look: P,
     pub lid: f32,
+    /// How far the eye opens when the island is asleep: it sleepwalks.
+    pub dream: f32,
+    /// How large the eye still is while the goo makes way for the mouse.
+    pub near: f32,
+    /// Where the goo on the edge parts, and how much.
+    gap: (f32, f32),
+}
+
+/// Making way for the mouse: how flat the goo lies against the edge (0 is not at all, and a little
+/// less than that is the bounce afterwards), where the mouse is, and how far it is called back.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Duck {
+    pub flat: f32,
+    pub mouse: P,
+    pub call: f32,
 }
 
 fn smooth(x: f32) -> f32 {
@@ -89,7 +104,7 @@ fn join(a: f32, b: f32, k: f32) -> f32 {
 }
 
 impl Goo {
-    pub fn shape(&self, age: f64) -> Shape {
+    pub fn shape(&self, age: f64, duck: Duck) -> Shape {
         let (t, k) = (age as f32, self.size);
         let side = if self.back { -1.0 } else { 1.0 };
         let mid = self.room.0 / 2.0;
@@ -98,7 +113,7 @@ impl Goo {
         // Drawn around the middle, at full size.
         let at = |x: f32, y: f32| (mid + x * side * k * much, y * k);
         let (pw, ph) = (self.pill.0 / k, self.pill.1 / k);
-        let mut o = Shape { size: k, lid: 1.0, ..Shape::default() };
+        let mut o = Shape { size: k, lid: 1.0, near: 1.0, ..Shape::default() };
         let film = |o: &mut Shape, x: f32, wide: f32, tall: f32| {
             if tall > 0.2 && wide > 1.0 {
                 o.film.push((at(x, 0.0).0, wide * k * much, tall * k));
@@ -220,6 +235,21 @@ impl Goo {
         let x = -2.6 * see(CLING - 0.1, 1.75) + 2.8 * see(1.95, 2.95);
         o.look = (x * side, 0.5 * see(CLING, 2.9) + 2.0 * see(3.1, LAND) - 1.8 * see(0.05, SPLAT));
         o.lid = 1.0 - 0.95 * see(1.72, 1.8) - 0.95 * see(SPLAT - 0.1, SPLAT + 0.06);
+        // Asleep, the impact throws its eye wide open. It nods off while it gathers, starts up once
+        // more, and is fast asleep when it falls.
+        let up = SPLAT + 0.2;
+        let nod = 0.72 * go(t, GATHER - 0.5, GATHER) * (1.0 - go(t, GATHER + 0.12, GATHER + 0.24));
+        o.dream = go(t, SPLAT, up) * (0.95 + 0.13 * (-(t - up).max(0.0) * 4.0).exp()) * (1.0 - nod) * (1.0 - go(t, DROP - 0.25, DROP + 0.15));
+        o.duck(duck);
+        o.trace();
+        o
+    }
+
+    /// The resting island, as x, y, width and height, making way for the mouse.
+    pub fn still(pill: [f32; 4], duck: Duck) -> Shape {
+        let mut o = Shape { size: 1.0, lid: 1.0, near: 1.0, words: 1.0, pill: Some(pill), ..Shape::default() };
+        o.eye = (pill[0] + pill[2] / 2.0, pill[1] + pill[3] / 2.0, 0.8, 0.0);
+        o.duck(duck);
         o.trace();
         o
     }
@@ -232,13 +262,63 @@ impl Goo {
 }
 
 impl Shape {
+    /// Pulls everything up against the edge, where it lies flat and parts around the mouse.
+    fn duck(&mut self, Duck { flat, mouse, call }: Duck) {
+        if flat == 0.0 {
+            return;
+        }
+        let q = flat.clamp(-0.3, 1.0);
+        let on = q.max(0.0);
+        self.film.iter_mut().for_each(|f| f.2 *= 1.0 - q);
+        for r in &mut self.rods {
+            (r.a.1, r.b.1) = (r.a.1 * (1.0 - q), r.b.1 * (1.0 - q));
+            (r.ra, r.rb, r.waist) = (r.ra * (1.0 - on), r.rb * (1.0 - on), r.waist * (1.0 - on));
+        }
+        if on > 0.96 {
+            self.rods.clear();
+        }
+        let mid = self.eye.0;
+        let mut half = 40.0;
+        if let Some([x, y, w, h]) = self.pill {
+            half = w / 2.0;
+            let (m, slim) = (x + half, w * (1.0 - 0.35 * on));
+            let up = mix(y, -h - 4.0, q);
+            self.pill = (on < 0.97).then_some([m - slim / 2.0, up, slim, h]);
+            // It hauls itself up on strands, and hangs from them on the way back.
+            let thick = 4.6 * (on * std::f32::consts::PI).sin();
+            if thick > 0.6 && up > 1.0 {
+                for (n, s) in [(-0.62f32, 1.0f32), (0.08, 0.7), (0.58, 0.9)] {
+                    let r = thick * s;
+                    self.rods.push(Rod { a: (m + n * half * 1.5, 0.0), b: (m + n * slim / 2.0, up + h * 0.3), ra: r, rb: r * 0.8, waist: r * 0.45, on: false });
+                }
+            }
+        }
+        // Two flat lips to both sides of the mouse.
+        for s in [-1.0, 1.0] {
+            self.film.push((mid + s * (half * 0.75 + 10.0), half * 0.7 + 26.0, 5.0 * on));
+        }
+        self.gap = (mouse.0, 0.85 * on * (1.0 - call));
+        // Called back, it swells towards the mouse.
+        if call > 0.0 {
+            self.film.push((mix(mid, mouse.0, 0.5), 30.0 + 12.0 * call, 13.0 * call * on));
+        }
+        self.words *= (1.0 - 2.5 * on).max(0.0);
+        self.near = 1.0 - smooth(on * 1.15);
+        let (dx, dy) = (mouse.0 - self.eye.0, mouse.1 - self.eye.1);
+        let far = dx.hypot(dy).max(12.0);
+        self.look = (mix(self.look.0, dx / far * 3.0, on), mix(self.look.1, dy / far * 1.7, on));
+        self.eye.1 = mix(self.eye.1, 0.0, on);
+    }
+
     /// How far the swelling of the edge hangs down at a place.
     fn hang(&self, x: f32) -> f32 {
         let one = |(m, wide, high): &(f32, f32, f32)| {
             let u = ((x - m) / wide).clamp(-1.0, 1.0);
             high * (1.0 - u * u).powi(2)
         };
-        self.film.iter().map(|f| one(f).powi(2)).sum::<f32>().sqrt()
+        let (at, much) = self.gap;
+        let open = if much > 0.0 { much * (-((x - at) / 17.0).powi(2)).exp() } else { 0.0 };
+        self.film.iter().map(|f| one(f).powi(2)).sum::<f32>().sqrt() * (1.0 - open)
     }
 
     /// Distance to the surface of all parts, melted together. Negative inside.
@@ -369,7 +449,7 @@ impl Shape {
             b = [b[0].min(x - r), b[1].min(y - r), b[2].max(x + r), b[3].max(y + r)];
         };
         self.loops.iter().flatten().for_each(|p| grow(p.0, p.1, 0.0));
-        grow(self.eye.0, self.eye.1, 12.0 * self.eye.2);
+        grow(self.eye.0, self.eye.1, 12.0 * self.eye.2 * self.near);
         let (x0, y0) = ((b[0] - 3.0).floor().clamp(0.0, room.0 - 1.0), (b[1] - 3.0).floor().clamp(0.0, room.1 - 1.0));
         let (x1, y1) = ((b[2] + 3.0).ceil().clamp(x0 + 1.0, room.0), (b[3] + 3.0).ceil().clamp(y0 + 1.0, room.1));
         [x0, y0, x1 - x0, y1 - y0]
@@ -442,11 +522,83 @@ mod tests {
             p.inside([(i % 4) as f32 * 320.0, (i / 4) as f32 * 120.0, 318.0, 118.0], |p| {
                 wall(p, 320.0, 120.0);
                 p.push_look(-480.0, 0.0, 1.0, 0.0, 1.0);
-                show(p, &g.shape(at));
+                show(p, &g.shape(at, Duck::default()));
                 p.pop();
             });
         }
         p.save("goo");
+    }
+
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn asleep_pictures() {
+        let mut p = crate::paint::Paint::new(1920, 1440, 1.5);
+        let g = goo(true);
+        for i in 0..32 {
+            let s = Goo { pill: (46.0, 30.0), ..g }.shape(i as f64 * LAP / 31.0, Duck::default());
+            p.inside([(i % 4) as f32 * 320.0, (i / 4) as f32 * 120.0, 318.0, 118.0], |p| {
+                wall(p, 320.0, 120.0);
+                p.push_look(-480.0, 0.0, 1.0, 0.0, 1.0);
+                let green = Color::hex(0x7be3a0);
+                s.draw(p, green, 0.4);
+                let open = s.dream * s.lid * s.eye.3;
+                p.eye(s.eye.0, s.eye.1, s.eye.2, open, s.look, Color::hex(0x98989f).mix(green, open.min(1.0)));
+                p.pop();
+            });
+        }
+        p.save("goo-asleep");
+    }
+
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn way_pictures() {
+        let mut p = crate::paint::Paint::new(1920, 1440, 1.5);
+        let pill = [594.5, 14.0, 91.0, 30.0];
+        for (row, from) in [None, Some(2.0), Some(4.1)].into_iter().enumerate() {
+            for (i, flat) in [-0.1, 0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1.0].into_iter().enumerate() {
+                let duck = Duck { flat, mouse: (650.0, 24.0), call: 0.0 };
+                let s = from.map_or_else(|| Goo::still(pill, duck), |t| goo(false).shape(t, duck));
+                let i = row * 8 + i;
+                p.inside([(i % 4) as f32 * 320.0, (i / 4) as f32 * 120.0, 318.0, 118.0], |p| {
+                    wall(p, 320.0, 120.0);
+                    p.push_look(-480.0, 0.0, 1.0, 0.0, 1.0);
+                    s.draw(p, Color::hex(0x7be3a0), 0.4);
+                    p.round(648.0, 22.0, 4.0, 4.0, 2.0, WHITE, 1.0);
+                    p.pop();
+                });
+            }
+        }
+        for (i, call) in [0.0, 0.2, 0.4, 0.6, 0.8, 1.0].into_iter().enumerate() {
+            let s = Goo::still(pill, Duck { flat: 1.0, mouse: (650.0, 1.0), call });
+            p.inside([(i % 4) as f32 * 320.0, (6 + i / 4) as f32 * 120.0, 318.0, 118.0], |p| {
+                wall(p, 320.0, 120.0);
+                p.push_look(-480.0, 0.0, 1.0, 0.0, 1.0);
+                s.draw(p, Color::hex(0x7be3a0), 0.4);
+                p.pop();
+            });
+        }
+        p.save("goo-way");
+    }
+
+    #[test]
+    fn it_leaves_room_for_the_mouse() {
+        let flat = |t: Option<f64>, x: f32| {
+            let duck = Duck { flat: 1.0, mouse: (x, 20.0), call: 0.0 };
+            t.map_or_else(|| Goo::still([594.5, 14.0, 91.0, 30.0], duck), |t| goo(false).shape(t, duck))
+        };
+        for x in [596.0, 640.0, 684.0] {
+            for t in std::iter::once(None).chain((0..=58).map(|i| Some(i as f64 / 10.0))) {
+                let low = flat(t, x).loops.iter().flatten().fold(0f32, |l, p| l.max(p.1));
+                assert!(low > 1.0 && low < 8.0, "it hangs down to {low} at {t:?} with the mouse at {x}");
+            }
+        }
+    }
+
+    #[test]
+    fn asleep_it_opens_its_eye_only_on_the_edge() {
+        let open = |t: f64| goo(false).shape(t, Duck::default()).dream;
+        assert!(open(0.0) == 0.0 && open(0.5) == 0.0 && open(LAND as f64) == 0.0 && open(LAP) == 0.0);
+        assert!([1.0, 1.5, 2.0, 2.5].into_iter().all(|t| open(t) > 0.9));
     }
 
     #[test]
@@ -457,7 +609,7 @@ mod tests {
             wall(&mut p, 640.0, 240.0);
             let at = ((f as f64 - 15.0) / 30.0).clamp(0.0, LAP);
             p.push_look(-320.0, 0.0, 1.0, 0.0, 1.0);
-            show(&mut p, &goo(false).shape(at));
+            show(&mut p, &goo(false).shape(at, Duck::default()));
             p.pop();
             p.save(&format!("film-goo-{f:04}"));
         }
@@ -467,7 +619,7 @@ mod tests {
     #[ignore = "measures how much work it is"]
     fn speed() {
         let began = std::time::Instant::now();
-        (0..1000).for_each(|i| drop(goo(false).shape(i as f64 * LAP / 1000.0)));
+        (0..1000).for_each(|i| drop(goo(false).shape(i as f64 * LAP / 1000.0, Duck::default())));
         println!("{:.2} ms for a shape", began.elapsed().as_secs_f32());
     }
 
@@ -478,7 +630,7 @@ mod tests {
             let mut last = None::<P>;
             for i in 0..=(LAP * 60.0) as usize {
                 let t = i as f64 / 60.0;
-                let s = g.shape(t);
+                let s = g.shape(t, Duck::default());
                 let b = s.bounds(g.room);
                 assert!(!s.loops.is_empty(), "nothing is left at {t:.2}s");
                 assert!(b[0] > 400.0 && b[0] + b[2] < 880.0 && b[1] + b[3] < 80.0, "it went too far at {t:.2}s: {b:?}");
@@ -495,7 +647,7 @@ mod tests {
     #[test]
     fn it_starts_and_ends_as_the_same_island_in_the_centre() {
         for (at, top) in [(0.0, 10.0), (LAP, 14.0)] {
-            let s = goo(false).shape(at);
+            let s = goo(false).shape(at, Duck::default());
             let [x, y, w, h] = s.pill.unwrap();
             assert!((x - 594.5).abs() < 0.2 && (y - top).abs() < 0.2 && (w - 91.0).abs() < 0.2 && (h - 30.0).abs() < 0.2, "{:?}", s.pill);
             assert!((s.words - 1.0).abs() < 0.01 && s.eye.3 < 0.01);
@@ -512,7 +664,7 @@ mod tests {
         let (nx, ny, step) = (320usize, 24usize, 1.0 / 30.0);
         let (mut run, mut worst) = (vec![0f32; nx * ny], 0f32);
         for i in 0..(LAP / step) as usize {
-            let s = g.shape(i as f64 * step);
+            let s = g.shape(i as f64 * step, Duck::default());
             let mut lit = vec![false; nx * ny];
             for p in s.loops.iter().flatten().filter(|p| p.1 >= 0.0 && p.1 < 96.0) {
                 lit[(p.1 / 4.0) as usize * nx + (p.0 / 4.0) as usize] = true;
