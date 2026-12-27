@@ -45,10 +45,10 @@ gh attestation verify .\wakeisle.exe --repo MohabMostafa/wakeisle
 
 | To | Do this |
 | --- | --- |
-| Keep the screen on | Hold the mouse at the top edge above the island, then click **Keep me awake** |
-| Click something behind the island | Just point at it. The island melts out of the way and returns when the mouse has left |
+| Keep the screen on | Point at the island and click **Keep me awake** |
+| Click something behind the island | Drag the island aside. When the mouse leaves the top of the screen, it crawls back to the centre |
 | Set a timer or choose a screensaver | Click the arrow, or open Wakeisle a second time |
-| Move the island to another monitor | Drag it there. It always sits in the middle of the top edge |
+| Move the island to another monitor | Drag it there. Its place is the middle of the top edge |
 | Change the font, colour or idle animation of the island | Click the arrow, then the sliders button |
 | Change a screensaver, its font or its text | Choose it in the panel, then click its options button |
 | Start the screensaver now | **Start now** in the panel, or right-click the island |
@@ -83,7 +83,11 @@ A moving screensaver lowers the risk of uneven wear. It cannot rule it out, and 
 
 ### The island on OLED screens
 
-The resting island dims after a few seconds. Every 45 seconds it melts into black goo that clings to the top edge, gathers into a heavy drop, and falls back into its shape. After that its eye and its text swap sides and sit a little higher or lower, so that nothing stays lit in one spot. Clicks go through the goo, and it flattens against the edge when the mouse comes near. **Idle animation** in the settings offers other animations, or none. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
+The resting island dims after a few seconds. Every 45 seconds it melts into black goo that clings to the top edge, gathers into a heavy drop, and falls back into its shape. After that its eye and its text swap sides and sit a little higher or lower, so that nothing stays lit in one spot. Clicks go through the goo, and pointing at the island's place ends the animation at once. **Idle animation** in the settings offers other animations, or none. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
+
+### Make way for the mouse (experimental)
+
+Turn this on in the settings, and the island melts into the top edge as soon as you point at it, so that you can click what is behind it, such as the close button of a tab. Hold the mouse at the very top edge for a moment to call the island back. It then stays open until the mouse leaves it.
 
 ### Commands
 

@@ -45,6 +45,12 @@ const NEVER: f64 = f64::INFINITY;
 /// bumping into the edge on the way to a tab does not. And how long after it left the island returns.
 const CALL: f64 = 0.25;
 const RETURN: f64 = 0.3;
+/// For how long after the mouse left it, it still opens for the mouse instead of making way.
+const TRUST: f64 = 1.2;
+/// Dragged aside, it stays there while the mouse is in this much of the screen at the top, where
+/// tabs and title bars are, and for a moment after that.
+const SECTION: f32 = 100.0;
+const LINGER: f64 = 0.35;
 /// How far down the very edge reaches.
 const BRINK: f32 = 2.5;
 
@@ -206,12 +212,14 @@ struct Play {
     motion: Motion,
     from: Spot,
     to: Spot,
+    /// How far from the centre it begins.
+    aside: f32,
 }
 
 impl Play {
     fn long(&self) -> f64 {
         if self.motion == Motion::Ooze {
-            LAP
+            Goo { from: self.aside, ..Goo::default() }.long()
         } else {
             PLAY
         }
@@ -229,8 +237,8 @@ fn veil(age: f64) -> f32 {
 }
 
 /// How strongly the outline of the goo shines during its idle animation.
-fn goo_sheen(age: f64) -> f32 {
-    smooth((age / 0.5).min((LAP - age) / 0.4) as f32)
+fn goo_sheen(age: f64, long: f64) -> f32 {
+    smooth((age / 0.5).min((long - age) / 0.4) as f32)
 }
 
 /// Where the eye looks during "Look around", and how far it is open.
@@ -304,8 +312,13 @@ pub struct Island {
     /// Since when the mouse is at the very edge, and since when it has left the island's place.
     call_at: f64,
     gone_at: f64,
-    /// It was called back and the mouse, still above it, has not reached it yet.
+    /// It is open for the mouse, which is not on its window but may be right beside it: at the edge
+    /// from where it was called, or in the gap below the edge.
     called: bool,
+    trust_until: f64,
+    /// It was dragged aside and stays there, and since when the mouse has left the top of the screen.
+    parked: bool,
+    out_at: f64,
 
     room: (f32, f32),
     started: f64,
@@ -434,6 +447,9 @@ impl Island {
             call_at: NEVER,
             gone_at: NEVER,
             called: false,
+            trust_until: 0.0,
+            parked: false,
+            out_at: NEVER,
             room: (1280.0, 672.0),
             started: 0.0,
             end: None,
@@ -477,6 +493,7 @@ impl Island {
     pub fn set_room(&mut self, w: f32, h: f32) {
         self.room = (w.max(400.0), h.max(200.0));
         self.play = None;
+        self.unpark();
         self.cx.snap(self.room.0 / 2.0);
         self.dirty = true;
     }
@@ -513,11 +530,11 @@ impl Island {
         }
         let motion = self.motion();
         let to = self.spot.next();
-        if motion == Motion::Off || self.calm || self.tuck {
+        if motion == Motion::Off || self.calm || self.tuck || self.parked {
             self.move_lights(to);
         } else {
             self.scene = None;
-            self.play = Some(Play { began: self.t, motion, from: self.spot, to });
+            self.play = Some(Play { began: self.t, motion, from: self.spot, to, aside: 0.0 });
         }
         self.dirty = true;
     }
@@ -535,7 +552,7 @@ impl Island {
     /// The goo at the top edge, while it is on its way, and how old it is.
     fn goo(&self) -> Option<(Goo, f64)> {
         let p = self.play.filter(|p| p.motion == Motion::Ooze)?;
-        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip, turn: p.to.turn };
+        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip, turn: p.to.turn, from: p.aside };
         Some((goo, self.t - p.began))
     }
     /// It is goo at the top edge, where clicks pass through it.
@@ -558,7 +575,7 @@ impl Island {
         let sheen = smooth(self.flat.x * 2.5) * lit;
         Some(match self.goo() {
             // The outline comes and goes with the goo, as the island has none.
-            Some((g, age)) => (g.shape(age, duck), sheen.max(goo_sheen(age) * (1.0 - self.flat.x.clamp(0.0, 1.0)))),
+            Some((g, age)) => (g.shape(age, duck), sheen.max(goo_sheen(age, g.long()) * (1.0 - self.flat.x.clamp(0.0, 1.0)))),
             None => (Goo::still([self.cx.x - self.w.x / 2.0, self.y.x, self.w.x, self.h.x], duck), sheen),
         })
     }
@@ -581,7 +598,7 @@ impl Island {
     }
     /// Whether a point of the monitor is where the resting island belongs.
     pub fn at_home(&self, x: f32, y: f32) -> bool {
-        (x - self.room.0 / 2.0).abs() < self.w.to / 2.0 + 10.0 && (-8.0..TOP + self.spot.down() + self.h.to + 10.0).contains(&y)
+        (x - self.cx.to).abs() < self.w.to / 2.0 + 10.0 && (-8.0..TOP + self.spot.down() + self.h.to + 10.0).contains(&y)
     }
 
     // ----- making way -----
@@ -589,7 +606,7 @@ impl Island {
     /// The mouse is on the island's window, at p inside it. While it rests, it makes way instead of
     /// opening, because something like the close button of a tab may be behind it.
     pub fn touch(&mut self, p: (f32, f32), sx: f32) {
-        if !self.cfg.make_way || self.open || self.hover || self.away || self.press.is_some() {
+        if !self.cfg.make_way || self.open || self.hover || self.away || self.press.is_some() || self.parked || self.t < self.trust_until {
             self.pointer_move(p, sx);
         } else if self.tuck {
             // Already out of the way. It comes if the mouse stays.
@@ -617,7 +634,35 @@ impl Island {
 
     /// It needs to know where the mouse is, although the mouse is not on its window.
     pub fn watching(&self) -> bool {
-        self.loose() || self.called || self.call_at != NEVER
+        self.loose() || self.called || self.call_at != NEVER || self.parked
+    }
+
+    fn unpark(&mut self) {
+        self.parked = false;
+        self.tow = None;
+        self.dirty = true;
+    }
+
+    /// Dragged aside, it waits until the mouse has left the top of the screen. Then it crawls back
+    /// to the centre along the edge.
+    fn mind_parking(&mut self, x: f32, y: f32) {
+        let busy = self.open || self.hover || self.press.is_some() || self.moment.is_some() || self.w.moving() || self.cx.moving();
+        if busy || (-8.0..SECTION).contains(&y) && (0.0..self.room.0).contains(&x) {
+            self.out_at = NEVER;
+            return;
+        }
+        self.out_at = self.out_at.min(self.t);
+        if self.t - self.out_at < LINGER {
+            return;
+        }
+        let aside = self.cx.x - self.room.0 / 2.0;
+        self.unpark();
+        if !self.calm {
+            self.scene = None;
+            self.play = Some(Play { began: self.t, motion: Motion::Ooze, from: self.spot, to: self.spot.next(), aside });
+            self.cx.snap(self.room.0 / 2.0);
+            self.nudge_at = self.t + EVERY;
+        }
     }
 
     /// Where the mouse is on the monitor. Called again and again while it is watching.
@@ -626,10 +671,14 @@ impl Island {
         let home = self.at_home(x, y);
         if self.called {
             // Between the edge and the island it counts as on the island.
-            if !home {
+            if !home && self.press.is_none() {
                 self.called = false;
-                self.pointer_leave();
+                self.leave_at = t + 0.22;
             }
+            return;
+        }
+        if self.parked {
+            self.mind_parking(x, y);
             return;
         }
         if self.open || self.away || self.hover {
@@ -637,7 +686,9 @@ impl Island {
             return;
         }
         if !self.shy && !self.tuck {
-            if home && self.cfg.make_way {
+            if self.goo().is_some_and(|(g, age)| !g.arrived(age)) {
+                // Still on its way here.
+            } else if home && self.cfg.make_way {
                 self.yield_to((x, y));
             } else if home && self.goo().is_some() {
                 self.recall();
@@ -823,6 +874,7 @@ impl Island {
             self.hover = false;
             self.press = None;
             self.moment = None;
+            self.unpark();
             self.rest();
         }
     }
@@ -1016,7 +1068,14 @@ impl Island {
         self.cursor = None;
         self.redraw = true;
         // Making way also takes the mouse off the window, but that is not leaving.
-        if self.press.is_none() && self.hover && !self.called {
+        if self.press.is_some() || !self.hover {
+            return;
+        }
+        if (self.cfg.make_way || self.parked) && !self.open {
+            // Coming out of the edge, the window passes under the mouse that called it, and moves on.
+            // So where the mouse is decides, not whether it is on the window.
+            self.called = true;
+        } else {
             self.leave_at = self.t + 0.22;
         }
     }
@@ -1033,8 +1092,16 @@ impl Island {
     pub fn pointer_up(&mut self, p: (f32, f32)) {
         let Some(pr) = self.press.take() else { return };
         self.redraw = true;
-        self.let_go();
+        // The mouse may have left the window meanwhile, or the island still be catching up with it.
+        self.called = self.hover && !self.open;
         if pr.dragging {
+            // It stays where it was dropped, unless that is the centre anyway.
+            self.parked = self.tow.is_some_and(|d| d.abs() > 24.0);
+            if !self.parked {
+                self.tow = None;
+            }
+            self.out_at = NEVER;
+            self.dirty = true;
             self.fx.push(Fx::Save);
         } else if let Some(Act::Slide(_)) = pr.act {
             self.fx.push(Fx::Save);
@@ -1047,12 +1114,7 @@ impl Island {
 
     pub fn pointer_cancel(&mut self) {
         self.press = None;
-        self.let_go();
-    }
-    /// After a drag, which chooses the monitor, it returns to the centre.
-    fn let_go(&mut self) {
-        self.tow = None;
-        self.dirty = true;
+        self.unpark();
     }
 
     pub fn wheel(&mut self, notches: f32) {
@@ -1150,6 +1212,7 @@ impl Island {
             self.hover = false;
             if !self.open {
                 self.rest();
+                self.trust_until = t + TRUST;
             }
             self.dirty = true;
         }
@@ -1159,8 +1222,9 @@ impl Island {
             self.dirty = true;
         }
         if t >= self.tuck_at {
-            self.tuck_at = NEVER;
-            self.tuck = self.cfg.hide;
+            // Dragged aside, it first has to find its way back.
+            self.tuck_at = if self.parked || self.play.is_some() { t + 1.0 } else { NEVER };
+            self.tuck = self.cfg.hide && self.tuck_at == NEVER;
             self.dirty = true;
         }
         if t >= self.blink_at {
@@ -1995,9 +2059,9 @@ impl Island {
         let (x, y) = (PANEL / 2.0 - w / 2.0, 100.0 - h / 2.0);
         let gooey = motion == Motion::Ooze && !still && age < LAP;
         if gooey {
-            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false, turn: 0 };
+            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false, turn: 0, from: 0.0 };
             c.push(PAD, 66.0, INNER, 68.0, 16.0);
-            self.draw_goo(c, &goo.shape(age, Duck::default()), 0.7 * goo_sheen(age), |_, c| {
+            self.draw_goo(c, &goo.shape(age, Duck::default()), 0.7 * goo_sheen(age, LAP), |_, c| {
                 c.text("1 h", MINI, 40.0, 15.0 + MINI.size * CAP / 2.0, Align::Left, accent, 1.0);
             });
             c.pop();
@@ -2057,7 +2121,7 @@ impl Island {
         for (f, name, note) in [
             (Flag::Dim, "Dim when still", "Protects OLED screens"),
             (Flag::Hide, "Hide when still", "Touch the top edge to bring it back"),
-            (Flag::Way, "Make way for the mouse", "Hold it at the top edge to bring it back"),
+            (Flag::Way, "Make way for the mouse", "Experimental. The top edge brings it back"),
             (Flag::Boot, "Start with Windows", ""),
             (Flag::Verbose, "Detailed log", "Turn on before reproducing a problem"),
         ] {
@@ -2100,13 +2164,14 @@ mod tests {
     struct Rig {
         i: Island,
         c: Fake,
+        over: bool,
     }
     impl Rig {
         fn new() -> Self {
             let mut i = Island::new(Config::default(), false, false, 4);
             i.now = Now { h: 9, m: 41, s: 0, date: "Monday 21 December".into(), battery: Some(Battery { percent: 82, charging: false }) };
             i.set_room(1280.0, 672.0);
-            let mut r = Rig { i, c: Fake::new(1280.0, 672.0) };
+            let mut r = Rig { i, c: Fake::new(1280.0, 672.0), over: false };
             r.run(1.0);
             r
         }
@@ -2218,14 +2283,22 @@ mod tests {
         assert!(r.i.on);
     }
 
-    /// Moves the mouse there and leaves it, the way the platform layer does.
+    /// Moves the mouse there and leaves it, with the messages Windows would send: it tells the
+    /// window when the mouse is on it, also when the window moves under a mouse that lies still, and
+    /// when it is no longer there.
     fn mouse(r: &mut Rig, x: f32, y: f32, secs: f64) {
-        let f = r.i.frame();
-        if !r.i.loose() && inside(&f, (x, y)) {
-            r.i.touch((x - f[0], y - f[1]), x);
-        }
         let end = r.i.t + secs;
+        let mut last = None;
         while r.i.t < end {
+            let f = r.i.frame();
+            let on = !r.i.loose() && inside(&f, (x, y));
+            if on && last != Some(f) {
+                r.i.touch((x - f[0], y - f[1]), x);
+            } else if r.over && !on {
+                r.i.pointer_leave();
+            }
+            last = Some(f);
+            r.over = on;
             if r.i.watching() {
                 r.i.watch(x, y);
             }
@@ -2234,10 +2307,36 @@ mod tests {
     }
 
     #[test]
+    fn called_back_it_stays_for_the_mouse() {
+        for on in [false, true] {
+            let mut r = Rig::new();
+            r.i.cfg.make_way = true;
+            if on {
+                r.i.start();
+            }
+            r.run(8.0);
+            mouse(&mut r, 640.0, 25.0, 0.6);
+            assert!(r.i.loose());
+            mouse(&mut r, 640.0, 0.0, 3.0);
+            assert!(r.i.hover, "it left although the mouse still waits above it");
+            for y in [4.0, 8.0, 12.0, 20.0, 30.0] {
+                mouse(&mut r, 640.0, y, 0.15);
+                assert!(r.i.hover && !r.i.loose(), "it fled from the mouse it came for, at {y}");
+            }
+            mouse(&mut r, 640.0, 30.0, 3.0);
+            // Up to the edge and down again.
+            mouse(&mut r, 640.0, 3.0, 1.0);
+            mouse(&mut r, 640.0, 30.0, 1.0);
+            assert!(r.i.hover && !r.i.loose());
+        }
+    }
+
+    #[test]
     fn it_makes_way_for_the_mouse() {
         for on in [false, true] {
             for calm in [false, true] {
                 let mut r = Rig::new();
+                r.i.cfg.make_way = true;
                 r.i.calm = calm;
                 if on {
                     r.i.start();
@@ -2273,6 +2372,7 @@ mod tests {
         for hide in [false, true] {
             let mut r = Rig::new();
             r.i.cfg.hide = hide;
+            r.i.cfg.make_way = true;
             r.i.rest();
             r.run(8.0);
             if !hide {
@@ -2280,14 +2380,11 @@ mod tests {
             }
             mouse(&mut r, 640.0, 1.0, 1.5);
             assert_eq!(r.i.mode(), Mode::HoverOff, "it waits for the mouse above it");
-            let f = r.i.frame();
-            r.i.touch((640.0 - f[0], 10.0), 640.0);
-            r.run(0.5);
+            mouse(&mut r, 640.0, 30.0, 0.5);
             r.click(Act::Start);
             assert!(r.i.on);
             // Called, but the mouse goes elsewhere.
-            r.i.pointer_leave();
-            r.run(8.0);
+            mouse(&mut r, 640.0, 300.0, 8.0);
             if !hide {
                 mouse(&mut r, 640.0, 25.0, 0.5);
             }
@@ -2303,6 +2400,7 @@ mod tests {
         for (motion, on) in [Motion::Ooze, Motion::Breathe, Motion::Scene(SaverKind::Fall)].into_iter().flat_map(|m| [(m, false), (m, true)]) {
             let mut r = Rig::new();
             r.i.cfg.motion = motion;
+            r.i.cfg.make_way = true;
             if on {
                 r.i.start();
             }
@@ -2317,69 +2415,102 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "draws pictures to look at"]
-    fn way_film() {
+    /// Films it above the tabs of a browser while the mouse follows a path: time, place, and whether
+    /// its button is down.
+    fn shoot(name: &str, mut r: Rig, path: &[(f32, f32, f32, bool)]) {
         use crate::paint::Paint;
-        for on in [false, true] {
-            let mut r = Rig::new();
-            if on {
-                r.i.start();
-            }
-            r.run(EVERY - 1.5);
-            // The idle animation asleep, then the mouse comes for a tab, leaves, returns and calls.
-            let path = [
-                (0.0, 760.0, 90.0),
-                (7.5, 760.0, 90.0),
-                (8.0, 648.0, 26.0),
-                (10.0, 648.0, 26.0),
-                (10.5, 740.0, 90.0),
-                (12.0, 740.0, 90.0),
-                (12.4, 640.0, 26.0),
-                (13.0, 640.0, 0.0),
-                (14.3, 640.0, 0.0),
-                (14.7, 640.0, 32.0),
-                (16.0, 640.0, 32.0),
-            ];
-            for n in 0..16 * 30 {
-                let t = n as f32 / 30.0;
-                let i = path.iter().rposition(|p| p.0 <= t).unwrap().min(path.len() - 2);
-                let (a, b) = (path[i], path[i + 1]);
-                let u = smooth((t - a.0) / (b.0 - a.0));
-                let (x, y) = (a.1 + (b.1 - a.1) * u, a.2 + (b.2 - a.2) * u);
-                let f = r.i.frame();
-                if !r.i.loose() && inside(&f, (x, y)) {
-                    r.i.touch((x - f[0], y - f[1]), x);
+        let (mut down, mut grip) = (false, (0.0, 0.0));
+        for n in 0..(path.last().unwrap().0 * 30.0) as usize {
+            let t = n as f32 / 30.0;
+            let i = path.iter().rposition(|p| p.0 <= t).unwrap().min(path.len() - 2);
+            let (a, b) = (path[i], path[i + 1]);
+            let u = smooth((t - a.0) / (b.0 - a.0));
+            let (x, y) = (a.1 + (b.1 - a.1) * u, a.2 + (b.2 - a.2) * u);
+            if a.3 {
+                if !down {
+                    let f = r.i.frame();
+                    grip = (x - f[0], y - f[1]);
+                    r.i.pointer_down(grip, x);
                 }
-                if r.i.watching() {
-                    r.i.watch(x, y);
-                }
+                r.i.pointer_move(grip, x);
                 r.run(1.0 / 30.0);
-                let mut p = Paint::new(960, 360, 3.0);
-                p.rect(0.0, 0.0, 320.0, 120.0, Color::hex(0xdfe3ea), 1.0);
-                for tab in 0..3 {
-                    let x = tab as f32 * 116.0 - 14.0;
-                    p.round(x, 5.0, 112.0, 40.0, 8.0, WHITE, 1.0);
-                    let c = x + 96.0;
-                    p.line(&[(c - 4.0, 20.0), (c + 4.0, 28.0)], 1.4, BLACK, 0.8);
-                    p.line(&[(c + 4.0, 20.0), (c - 4.0, 28.0)], 1.4, BLACK, 0.8);
+            } else {
+                if down {
+                    r.i.pointer_up(grip);
+                    r.over = true;
                 }
-                p.rect(0.0, 38.0, 320.0, 82.0, WHITE, 1.0);
-                let f = r.i.frame();
-                // The painter has no transparent window, so it shows the island undimmed.
-                p.push_look(f[0] - 480.0, f[1], 1.0, 0.0, 1.0);
-                r.i.draw(&mut p);
-                p.pop();
-                p.round(x - 482.5, y - 2.5, 5.0, 5.0, 2.5, Color::hex(0xe0245e), 1.0);
-                p.save(&format!("film-way-{on}-{n:04}"));
+                mouse(&mut r, x, y, 1.0 / 30.0);
             }
+            down = a.3;
+            let mut p = Paint::new(1280, 240, 2.0);
+            p.rect(0.0, 0.0, 640.0, 120.0, Color::hex(0xdfe3ea), 1.0);
+            for tab in 0..6 {
+                let x = tab as f32 * 116.0 - 14.0 + 38.0;
+                p.round(x, 5.0, 112.0, 40.0, 8.0, WHITE, 1.0);
+                let c = x + 96.0;
+                p.line(&[(c - 4.0, 20.0), (c + 4.0, 28.0)], 1.4, BLACK, 0.8);
+                p.line(&[(c + 4.0, 20.0), (c - 4.0, 28.0)], 1.4, BLACK, 0.8);
+            }
+            p.rect(0.0, 38.0, 640.0, 82.0, WHITE, 1.0);
+            let f = r.i.frame();
+            // The painter has no transparent window, so it shows the island undimmed.
+            p.push_look(f[0] - 320.0, f[1], 1.0, 0.0, 1.0);
+            r.i.draw(&mut p);
+            p.pop();
+            p.round(x - 322.5, y - 2.5, 5.0, 5.0, 2.5, Color::hex(0xe0245e), 1.0);
+            p.save(&format!("film-{name}-{n:04}"));
         }
     }
 
     #[test]
-    fn it_can_stay_in_place_instead() {
+    #[ignore = "draws pictures to look at"]
+    fn way_film() {
         let mut r = Rig::new();
-        r.i.cfg.make_way = false;
+        r.i.cfg.make_way = true;
+        r.i.start();
+        r.run(6.0);
+        let up = [
+            (0.0, 760.0, 90.0),
+            (0.6, 648.0, 26.0),
+            (1.8, 648.0, 26.0),
+            (2.2, 640.0, 0.0),
+            (3.8, 640.0, 0.0),
+            (4.8, 640.0, 32.0),
+            (5.8, 640.0, 32.0),
+            (6.2, 700.0, 90.0),
+            (8.0, 700.0, 90.0),
+        ];
+        shoot("way", r, &up.map(|(t, x, y)| (t, x, y, false)));
+    }
+
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn drag_film() {
+        for on in [true, false] {
+            let mut r = Rig::new();
+            if on {
+                r.i.start();
+            }
+            r.run(6.0);
+            let path = [
+                (0.0, 700.0, 90.0, false),
+                (0.5, 625.0, 30.0, false),
+                (1.2, 625.0, 30.0, true),
+                (2.0, 400.0, 30.0, true),
+                (2.2, 400.0, 30.0, false),
+                (2.8, 636.0, 24.0, false),
+                (4.2, 636.0, 24.0, false),
+                (4.8, 660.0, 112.0, false),
+                (11.0, 660.0, 112.0, false),
+            ];
+            shoot(if on { "drag" } else { "drag-asleep" }, r, &path);
+        }
+    }
+
+    #[test]
+    fn it_stays_in_place_unless_asked_to_make_way() {
+        let mut r = Rig::new();
+        assert!(!r.i.cfg.make_way, "it is an experiment");
         r.run(12.0);
         mouse(&mut r, 640.0, 25.0, 1.0);
         assert_eq!(r.i.mode(), Mode::HoverOff);
@@ -2393,15 +2524,17 @@ mod tests {
         };
         // Switched on with the mouse, which then goes for a tab nearby.
         let mut r = Rig::new();
+        r.i.cfg.make_way = true;
         r.run(5.0);
         mouse(&mut r, 640.0, 25.0, 0.5);
         mouse(&mut r, 640.0, 1.0, 1.0);
-        let f = r.i.frame();
-        r.i.touch((640.0 - f[0], 20.0), 640.0);
-        r.run(0.3);
+        mouse(&mut r, 640.0, 30.0, 0.3);
         r.click(Act::Start);
-        r.i.pointer_leave();
+        // Who just used it and comes right back wants more of it.
         mouse(&mut r, 640.0, 300.0, 0.5);
+        mouse(&mut r, 640.0, 25.0, 0.5);
+        assert!(r.i.hover);
+        mouse(&mut r, 640.0, 300.0, 3.0);
         mouse(&mut r, 640.0, 25.0, 0.6);
         clear(&r, "right after the start");
         // The text grows from "On" to minutes and hours meanwhile.
@@ -2427,6 +2560,7 @@ mod tests {
     fn a_tap_opens_it() {
         // A finger moves and presses in the same moment.
         let mut r = Rig::new();
+        r.i.cfg.make_way = true;
         r.run(5.0);
         r.i.touch((20.0, 15.0), 640.0);
         r.i.pointer_down((20.0, 15.0), 640.0);
@@ -2636,8 +2770,87 @@ mod tests {
         r.i.pointer_up(p);
         r.run(1.0);
         assert!(!r.i.on);
-        assert!((r.i.cx.x - 640.0).abs() < 1.0, "it must return to the centre");
         assert_eq!(r.fx(), [Fx::Save]);
+    }
+
+    /// Drags it from the centre to a place across the screen, and lets go.
+    fn drag(r: &mut Rig, to: f32) {
+        mouse(r, 640.0, 25.0, 0.5);
+        if !r.i.hover {
+            mouse(r, 640.0, 1.0, 0.8);
+            mouse(r, 640.0, 25.0, 0.5);
+        }
+        assert!(r.i.hover);
+        let f = r.i.frame();
+        let grip = (640.0 - f[0], 25.0 - f[1]);
+        r.i.pointer_down(grip, 640.0);
+        for n in 1..=10 {
+            r.i.pointer_move(grip, 640.0 + (to - 640.0) * n as f32 / 10.0);
+            r.run(0.03);
+        }
+        r.i.pointer_up(grip);
+        r.over = true;
+    }
+
+    #[test]
+    fn dragged_aside_it_waits_and_crawls_back() {
+        for (to, way, on) in [(300.0, false, false), (1000.0, true, true), (30.0, true, false), (480.0, false, true)] {
+            let mut r = Rig::new();
+            r.i.cfg.make_way = way;
+            if on {
+                r.i.start();
+            }
+            r.run(6.0);
+            drag(&mut r, to);
+            // The mouse goes for a tab where the island was, and closes some more.
+            mouse(&mut r, 640.0, 20.0, 1.0);
+            let there = r.i.cx.x;
+            assert!((there - to).abs() < 60.0 && !r.i.hover, "dropped at {to}, it is at {there}");
+            for x in [640.0, 700.0, 500.0, 640.0] {
+                mouse(&mut r, x, 60.0, 15.0);
+                assert!((r.i.cx.x - there).abs() < 0.5 && !r.i.loose(), "it did not wait");
+            }
+            // Touching it there opens it there.
+            mouse(&mut r, there, 25.0, 0.5);
+            assert!(r.i.hover && !r.i.loose() && (r.i.cx.x - there).abs() < 90.0);
+            mouse(&mut r, 640.0, 80.0, 1.0);
+            // The mouse leaves the top of the screen.
+            mouse(&mut r, 640.0, 400.0, 0.8);
+            assert!(r.i.loose() && !r.i.parked);
+            let mut last = f32::MAX;
+            while r.i.loose() {
+                let s = r.i.melt().unwrap().0;
+                let off = (s.eye.0 - 640.0).abs();
+                assert!(off < last + 12.0, "it lost its way");
+                last = off;
+                mouse(&mut r, 640.0, 400.0, 0.05);
+            }
+            r.run(8.0);
+            assert!((r.i.cx.x, r.i.play.is_none(), r.i.watching()) == (640.0, true, false) && last < 1.0);
+            assert_eq!((r.i.a.x, r.i.on), (0.45, on));
+            assert!(!r.i.step(0.016) && !r.i.live(), "it must come to rest");
+        }
+    }
+
+    #[test]
+    fn nothing_leaves_it_lying_around() {
+        // Hidden when still, with reduced motion, or covered by a full-screen app.
+        for case in 0..3 {
+            let mut r = Rig::new();
+            r.i.cfg.hide = case == 0;
+            r.i.calm = case == 1;
+            r.run(1.0);
+            drag(&mut r, 300.0);
+            mouse(&mut r, 640.0, 60.0, 6.0);
+            assert!(r.i.parked && r.i.cx.x < 360.0 && !r.i.tuck);
+            if case == 2 {
+                r.i.set_away(true);
+                r.run(2.0);
+                r.i.set_away(false);
+            }
+            mouse(&mut r, 640.0, 400.0, 14.0);
+            assert!(!r.i.parked && !r.i.loose() && r.i.cx.x == 640.0 && r.i.tuck == (case == 0), "case {case}");
+        }
     }
 
     #[test]

@@ -24,6 +24,7 @@ public static class Win {
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   public static Box Rect(string c) { Box r; GetWindowRect(Find(c), out r); return r; }
   public static bool Touches(string c, int x, int y) { return WindowFromPoint(new Point { X = x, Y = y }) == Find(c); }
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, IntPtr extra);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
 }
 '@
@@ -31,6 +32,10 @@ $script:failed = 0
 function Check($name, [scriptblock]$test) {
   foreach ($i in 1..50) { if (& $test) { Write-Host "PASS $name"; return }; Start-Sleep -Milliseconds 200 }
   Write-Host "FAIL $name"; $script:failed++
+}
+# For what has to be true already.
+function Check-Now($name, [scriptblock]$test) {
+  if (& $test) { Write-Host "PASS $name" } else { $r = [Win]::Rect('WakeisleIsland'); Write-Host "FAIL $name, the island is at $($r.L),$($r.T) to $($r.R),$($r.B)"; $script:failed++ }
 }
 function Send($command) { Start-Process $Exe -ArgumentList $command -Wait }
 
@@ -129,7 +134,7 @@ if ($env:GITHUB_ACTIONS) {
   Check 'the animated island quits' { $p.HasExited }
 
   # By default it melts, spreads along the top edge, and drops back into its place in the centre.
-  Set-Content $settings "screensaver = matrix" -Encoding UTF8
+  Set-Content $settings "screensaver = matrix`nmake_way = true" -Encoding UTF8
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
   Start-Sleep 41
   $r = [Win]::Rect('WakeisleIsland')
@@ -144,10 +149,37 @@ if ($env:GITHUB_ACTIONS) {
   Check 'the island makes way for the mouse' { $r = [Win]::Rect('WakeisleIsland'); $r.B -le 14 -and -not [Win]::Touches('WakeisleIsland', $middle, $y) }
   [void][Win]::SetCursorPos($middle, 0)
   Check 'holding the top edge calls it back' { $r = [Win]::Rect('WakeisleIsland'); $r.B - $r.T -ge 40 -and [Win]::Touches('WakeisleIsland', $middle, 30) }
+  # It has to stay for the mouse it came for, first above it and then on it.
+  Start-Sleep 2
+  Check-Now 'it waits for the mouse at the edge' { $r = [Win]::Rect('WakeisleIsland'); $r.B - $r.T -ge 40 -and $r.R - $r.L -ge 150 }
+  foreach ($to in 4, 8, 12, 18, 25, 30) { [void][Win]::SetCursorPos($middle, $to); Start-Sleep -Milliseconds 120 }
+  Start-Sleep 1
+  Check-Now 'it does not flee from the mouse it came for' { [Win]::Touches('WakeisleIsland', $middle, 30) -and [Win]::Rect('WakeisleIsland').R - [Win]::Rect('WakeisleIsland').L -ge 150 }
   [void][Win]::SetCursorPos(300, 400)
   Check 'it rests again when the mouse has left' { $r = [Win]::Rect('WakeisleIsland'); $r.R - $r.L -lt 100 -and [Win]::Touches('WakeisleIsland', $middle, $y) }
   Send '--quit'
   Check 'the island quits after that' { $p.HasExited }
+
+  # Dragged aside, it stays there while the mouse is near the top, and then crawls back.
+  Set-Content $settings "screensaver = matrix" -Encoding UTF8
+  $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
+  Start-Sleep 6
+  function Middle { $r = [Win]::Rect('WakeisleIsland'); ($r.L + $r.R) / 2 }
+  [void][Win]::SetCursorPos($middle, 25)
+  Check 'the island opens for the mouse' { $r = [Win]::Rect('WakeisleIsland'); $r.R - $r.L -ge 150 }
+  Start-Sleep 1
+  [Win]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+  foreach ($i in 1..10) { Start-Sleep -Milliseconds 40; [void][Win]::SetCursorPos($middle - 25 * $i, 25) }
+  Start-Sleep -Milliseconds 300
+  [Win]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+  [void][Win]::SetCursorPos($middle, 60)
+  Start-Sleep 3
+  Check-Now 'the island stays where it was dropped' { [Math]::Abs((Middle) - $middle + 250) -le 40 -and -not [Win]::Touches('WakeisleIsland', $middle, 25) }
+  [void][Win]::SetCursorPos($middle, 500)
+  Check 'it climbs to the top edge' { [Win]::Rect('WakeisleIsland').T -eq 0 }
+  Check 'it is back in the centre afterwards' { $r = [Win]::Rect('WakeisleIsland'); $r.T -ge 10 -and $r.R - $r.L -lt 100 -and [Math]::Abs((Middle) - $middle) -le 1 }
+  Send '--quit'
+  Check 'the dragged island quits' { $p.HasExited }
 }
 
 Write-Host '--- log'

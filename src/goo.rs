@@ -23,7 +23,7 @@ pub const LAP: f64 = END as f64;
 type P = (f32, f32);
 
 /// One time: the space it has, and the island it comes from and turns back into.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct Goo {
     pub room: P,
     /// Size of the resting island, and its distance from the top before and after.
@@ -34,6 +34,8 @@ pub struct Goo {
     /// Mirrors it, so that it does not always reach for the same places.
     pub back: bool,
     pub turn: usize,
+    /// How far from the centre it starts. It then crawls to the centre before it drops.
+    pub from: f32,
 }
 
 /// A strand between two points. It can be thinner in the middle.
@@ -104,8 +106,33 @@ fn join(a: f32, b: f32, k: f32) -> f32 {
 }
 
 impl Goo {
+    /// How many strides it takes to the centre, and how long that takes.
+    fn way(&self) -> (f32, f32) {
+        let n = (self.from.abs() / 150.0).ceil().clamp(2.0, 7.0);
+        (n, (n * 0.42).max(1.3))
+    }
+    /// How long all of it takes, in seconds.
+    pub fn long(&self) -> f64 {
+        LAP + if self.from == 0.0 { 0.0 } else { (self.way().1 - (GATHER - CLING)) as f64 }
+    }
+    /// Whether it is where it drops.
+    pub fn arrived(&self, age: f64) -> bool {
+        self.from == 0.0 || age as f32 >= CLING + self.way().1
+    }
+    /// It crawls instead of clinging in one place, for as long as the way takes.
+    fn clock(&self, age: f32) -> f32 {
+        let long = self.way().1;
+        if self.from == 0.0 || age <= CLING {
+            age
+        } else if age < CLING + long {
+            CLING + (age - CLING) / long * (GATHER - CLING)
+        } else {
+            age - long + GATHER - CLING
+        }
+    }
+
     pub fn shape(&self, age: f64, duck: Duck) -> Shape {
-        let (t, k) = (age as f32, self.size);
+        let (t, k) = (self.clock(age as f32), self.size);
         let side = if self.back { -1.0 } else { 1.0 };
         let mid = self.room.0 / 2.0;
         // A small island makes less goo.
@@ -240,9 +267,54 @@ impl Goo {
         let up = SPLAT + 0.2;
         let nod = 0.72 * go(t, GATHER - 0.5, GATHER) * (1.0 - go(t, GATHER + 0.12, GATHER + 0.24));
         o.dream = go(t, SPLAT, up) * (0.95 + 0.13 * (-(t - up).max(0.0) * 4.0).exp()) * (1.0 - nod) * (1.0 - go(t, DROP - 0.25, DROP + 0.15));
+        if self.from != 0.0 {
+            self.crawl(&mut o, mid, age as f32);
+        }
         o.duck(duck);
         o.trace();
         o
+    }
+
+    /// Moves it along the edge like an inchworm: an arm reaches ahead and holds on, the front
+    /// follows, and the rest is pulled after it.
+    fn crawl(&self, o: &mut Shape, mid: f32, age: f32) {
+        let (n, long) = self.way();
+        let s = ((age - CLING) / long).clamp(0.0, 1.0) * n;
+        let i = s.floor().min(n - 1.0);
+        let u = s - i;
+        let off = |v: f32| self.from * (1.0 - v / n);
+        let (front, rear) = (off(i + smooth(u / 0.62)), off(i + smooth((u - 0.38) / 0.62)));
+        let dir = -self.from.signum();
+        let put = |x: f32| x + mix(rear, front, smooth(dir * (x - mid) / 220.0 + 0.5));
+        for (m, wide, high) in &mut o.film {
+            let (a, b) = (put(*m - *wide), put(*m + *wide));
+            // What gets longer gets thinner.
+            *high *= (2.0 * *wide / (b - a)).clamp(0.25, 1.0).sqrt();
+            (*m, *wide) = ((a + b) / 2.0, (b - a) / 2.0);
+        }
+        for r in &mut o.rods {
+            (r.a.0, r.b.0) = (put(r.a.0), put(r.b.0));
+        }
+        if let Some(p) = &mut o.pill {
+            p[0] += put(p[0] + p[2] / 2.0) - p[0] - p[2] / 2.0;
+        }
+        o.eye.0 = put(o.eye.0);
+        let e = smooth(u / 0.3) * (1.0 - smooth((u - 0.7) / 0.3));
+        if s > 0.0 && s < n && e > 0.02 {
+            let root = (put(mid + dir * 48.0), 5.0);
+            let hold = mid + off(i + 1.0) + dir * 105.0;
+            let tip = (mix(root.0, hold, smooth(u / 0.3)), 0.0);
+            let on = |v: f32| (mix(root.0, tip.0, v), mix(root.1, tip.1, v) + 58.0 * e * v * (1.0 - v) * (1.25 - 0.5 * v));
+            for j in 0..9 {
+                let (v, w) = (j as f32 / 9.0, (j + 1) as f32 / 9.0);
+                let thick = |v: f32| mix(6.0, 2.0, v.powf(0.6)) * e;
+                o.rods.push(Rod { a: on(v), b: on(w), ra: thick(v), rb: thick(w), waist: 0.0, on: j > 0 });
+            }
+            o.film.push((tip.0, 15.0, 5.0 * e));
+        }
+        // It looks where it goes.
+        let go = smooth(s * 3.0) * (1.0 - smooth((s - n + 0.5) * 2.0));
+        o.look = (mix(o.look.0, dir * 2.9, go), mix(o.look.1, 0.3, go));
     }
 
     /// The resting island, as x, y, width and height, making way for the mouse.
@@ -496,7 +568,7 @@ mod tests {
     use super::*;
 
     fn goo(back: bool) -> Goo {
-        Goo { room: (1280.0, 672.0), pill: (91.0, 30.0), top: (10.0, 14.0), size: 1.0, back, turn: 0 }
+        Goo { room: (1280.0, 672.0), pill: (91.0, 30.0), top: (10.0, 14.0), size: 1.0, back, turn: 0, from: 0.0 }
     }
     fn wall(p: &mut crate::paint::Paint, w: f32, h: f32) {
         for (n, c) in [0x33507a, 0x4a6288, 0x6d7a94, 0x9a8f96, 0xb98f7c].into_iter().enumerate() {
@@ -591,6 +663,49 @@ mod tests {
                 let low = flat(t, x).loops.iter().flatten().fold(0f32, |l, p| l.max(p.1));
                 assert!(low > 1.0 && low < 8.0, "it hangs down to {low} at {t:?} with the mouse at {x}");
             }
+        }
+    }
+
+    #[test]
+    #[ignore = "draws pictures to look at"]
+    fn crawl_pictures() {
+        let mut p = crate::paint::Paint::new(1920, 1440, 1.5);
+        let g = Goo { from: -420.0, ..goo(false) };
+        for i in 0..24 {
+            let s = g.shape(0.2 + i as f64 * 0.15, Duck::default());
+            p.inside([(i % 2) as f32 * 640.0, (i / 2) as f32 * 80.0, 638.0, 78.0], |p| {
+                wall(p, 640.0, 80.0);
+                p.push_look(-120.0, 0.0, 1.0, 0.0, 1.0);
+                show(p, &s);
+                p.pop();
+            });
+        }
+        p.save("goo-crawl");
+    }
+
+    #[test]
+    fn it_crawls_to_the_centre_along_the_edge() {
+        for from in [-560.0f32, -200.0, 40.0, 330.0, 580.0] {
+            let g = Goo { from, ..goo(from > 0.0) };
+            let (mut last, mut far) = (f32::MAX, 0f32);
+            for i in 0..=(g.long() * 60.0) as usize {
+                let t = i as f64 / 60.0;
+                let s = g.shape(t, Duck::default());
+                let b = s.bounds(g.room);
+                assert!(!s.loops.is_empty() && b[1] + b[3] < 80.0, "it hangs down too far at {t:.2}s: {b:?}");
+                assert!(s.pill.is_some() || b[1] < 1.0, "it lost the edge at {t:.2}s");
+                // Swaying aside, it only ever comes closer.
+                let off = (s.eye.0 - 640.0).abs();
+                assert!(off < last + 12.0, "it went back at {t:.2}s");
+                if last != f32::MAX {
+                    far = far.max((off - last).abs());
+                }
+                last = off;
+            }
+            assert!(far < 22.0, "the eye jumped {far}");
+            let (a, b) = (g.shape(0.0, Duck::default()).pill.unwrap(), g.shape(g.long(), Duck::default()).pill.unwrap());
+            assert!((a[0] - 594.5 - from).abs() < 0.2 && (b[0] - 594.5).abs() < 0.2 && (b[1] - 14.0).abs() < 0.2, "{a:?} {b:?}");
+            assert!(!g.arrived(1.5) && g.arrived(g.long() - 2.0));
         }
     }
 

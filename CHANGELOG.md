@@ -4,6 +4,20 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-27
+
+### Added
+
+- Drag the island aside and it stays where you drop it while the mouse is near the top of the screen. When the mouse has left, the island climbs to the top edge, crawls back to the centre, and drops into its place.
+
+### Changed
+
+- **Make way for the mouse** is now an experiment, and off unless you turn it on in the settings. When it is off, the island opens when you point at it.
+
+### Fixed
+
+- With **Make way for the mouse** on, the island came when it was called, then fled from the mouse again. It now stays until the mouse leaves it, and opens at once if the mouse comes right back.
+
 ## [0.6.0] - 2026-12-27
 
 ### Changed

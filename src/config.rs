@@ -130,7 +130,8 @@ pub struct Config {
     pub idle: i32,
     pub dim: bool,
     pub hide: bool,
-    /// Melt into the top edge when the mouse comes, so that it reaches what is behind the island.
+    /// An experiment: melt into the top edge when the mouse comes, so that it reaches what is
+    /// behind the island.
     pub make_way: bool,
     pub verbose: bool,
     /// The monitor the island is on.
@@ -163,7 +164,7 @@ impl Default for Config {
             idle: 5,
             dim: true,
             hide: false,
-            make_way: true,
+            make_way: false,
             verbose: false,
             monitor: String::new(),
             font: String::new(),
@@ -351,7 +352,7 @@ mod tests {
     use super::*;
     #[test]
     fn survives_a_round_trip() {
-        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, make_way: false, ..Default::default() };
+        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, make_way: true, ..Default::default() };
         c.text[1].message = "a = b # not a comment, سأعود".into();
         c.text[2].h24 = false;
         c.glyphs = 2;
