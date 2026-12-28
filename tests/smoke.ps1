@@ -195,6 +195,16 @@ if ($env:GITHUB_ACTIONS) {
   Check 'the colour follows a blue window' { [System.Windows.Forms.Application]::DoEvents(); $r, $g, $b = Suits; $b -ge 230 -and $b - $r -ge 50 }
   $form.BackColor = [System.Drawing.Color]::White; $form.Refresh()
   Check 'the colour follows a white window' { [System.Windows.Forms.Application]::DoEvents(); $r, $g, $b = Suits; $r -ge 215 -and [Math]::Abs($r - $b) -le 14 }
+  # Nothing but the white window may count, neither the island nor its shadow.
+  Start-Sleep 3
+  [System.Windows.Forms.Application]::DoEvents()
+  $r = [Win]::Rect('WakeisleIsland')
+  $shot = New-Object System.Drawing.Bitmap 400, 50
+  $pen = [System.Drawing.Graphics]::FromImage($shot)
+  $pen.CopyFromScreen($middle - 200, 0, 0, 0, $shot.Size)
+  Write-Host "The island is at $($r.L),$($r.T) to $($r.R),$($r.B). The screen around it, from $($middle - 200) in steps of 10:"
+  foreach ($y in 2, 12, 25, 38, 48) { Write-Host ("{0,3}: " -f $y) ((0..39 | ForEach-Object { '{0:x2}' -f $shot.GetPixel(10 * $_, $y).G }) -join ' ') }
+  Check-Now 'the colour on white is nearly white' { $r, $g, $b = Suits; $r -ge 224 -and $b -ge 224 }
   $form.Close()
   Send '--quit'
   Check 'the coloured island quits' { $p.HasExited }
