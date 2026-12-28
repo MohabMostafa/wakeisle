@@ -46,10 +46,10 @@ gh attestation verify .\wakeisle.exe --repo MohabMostafa/wakeisle
 | To | Do this |
 | --- | --- |
 | Keep the screen on | Point at the island and click **Keep me awake** |
-| Click something behind the island | Drag the island aside. When the mouse leaves the top of the screen, it crawls back to the centre |
+| Click something behind the island | Drag the island aside. When the mouse leaves the top of the screen, it pulls itself back to the centre on strands of goo |
 | Set a timer or choose a screensaver | Click the arrow, or open Wakeisle a second time |
 | Move the island to another monitor | Drag it there. Its place is the middle of the top edge |
-| Change the font, colour or idle animation of the island | Click the arrow, then the sliders button |
+| Change the font, colour, idle animation or walking speed of the island | Click the arrow, then the sliders button |
 | Change a screensaver, its font or its text | Choose it in the panel, then click its options button |
 | Start the screensaver now | **Start now** in the panel, or right-click the island |
 | End the screensaver | Press a key, click, or move the mouse |
@@ -85,9 +85,17 @@ A moving screensaver lowers the risk of uneven wear. It cannot rule it out, and 
 
 The resting island dims after a few seconds. Every 45 seconds it melts into black goo that clings to the top edge, gathers into a heavy drop, and falls back into its shape. After that its eye and its text swap sides and sit a little higher or lower, so that nothing stays lit in one spot. Clicks go through the goo, and pointing at the island's place ends the animation at once. **Idle animation** in the settings offers other animations, or none. **Hide when still** goes further and leaves nothing on the screen until you touch the top edge.
 
+### Drag it aside
+
+If the island covers something you need, drag it aside. It stays there while the mouse is near the top of the screen. When the mouse has left, the island melts and walks home as living goo: it feels around for a hold, sticks to the top edge, and pulls itself along on strands that stretch and tear. It never walks the same way twice. **Walking speed** in the settings makes it slower or faster. If Windows is set to show no animations, the island returns at once.
+
 ### Make way for the mouse (experimental)
 
 Turn this on in the settings, and the island melts into the top edge as soon as you point at it, so that you can click what is behind it, such as the close button of a tab. Hold the mouse at the very top edge for a moment to call the island back. It then stays open until the mouse leaves it.
+
+### Match what is behind
+
+Turn this on in the settings, and the eye, the text and the glow take their colour from the window under the island. Twice a second, Wakeisle looks at a small strip of the screen to the left and right of the island and works out one colour from it. The picture is never saved or sent anywhere. While this is off, which is the default, Wakeisle does not look at the screen at all.
 
 ### Commands
 
@@ -112,7 +120,7 @@ A second `wakeisle.exe` passes its request to the one that is already running, w
 
 Open **Settings** in the panel, turn on **Detailed log**, repeat what went wrong, then choose **Open log folder** and attach `wakeisle.log` to a [new report](https://github.com/MohabMostafa/wakeisle/issues/new/choose).
 
-The log holds version numbers, screen sizes, settings changes and errors. It does not hold your messages, window titles or the names of other apps. It stays on your PC unless you send it.
+The log holds version numbers, screen sizes, settings changes and errors. With **Match what is behind** turned on, a detailed log also holds the colour the island took. It does not hold your messages, window titles or the names of other apps. It stays on your PC unless you send it.
 
 | What | Where |
 | --- | --- |

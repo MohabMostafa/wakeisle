@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
+use windows::Win32::Graphics::Gdi::{BitBlt, GetDC, ReleaseDC, AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, SRCCOPY};
 use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -25,6 +25,9 @@ use crate::{debug, error, info, logging, warn};
 
 pub const ISSUES: &str = "https://github.com/MohabMostafa/wakeisle/issues/new/choose";
 const MARGIN: f32 = 44.0;
+/// How much of the screen on each side of the island decides its colour, and how often it looks.
+const LOOK: (f32, f32) = (70.0, 50.0);
+const LOOK_EVERY: f64 = 0.5;
 
 pub struct App {
     g: Rc<Gfx>,
@@ -60,6 +63,9 @@ pub struct App {
     pressed: bool,
     before: HWND,
     quit: bool,
+    /// When it last looked at the colours behind the island, and the memory for that.
+    looked: f64,
+    seen: Option<Surface>,
 }
 
 fn write_settings(c: &Config) {
@@ -159,6 +165,8 @@ impl App {
             pressed: false,
             before: HWND::default(),
             quit: false,
+            looked: -9.0,
+            seen: None,
         })
     }
 
@@ -482,6 +490,41 @@ impl App {
         }
     }
 
+    /// Looks at the screen right beside the island, to the left and right of it, and hands the
+    /// colours over. They are used at once and kept nowhere.
+    fn look_behind(&mut self, t: f64) {
+        self.looked = t;
+        let s = self.mon.scale;
+        let [x, _, w, _] = self.isle.frame();
+        // Not where the island's own glow would colour what it sees.
+        let gap = if self.isle.glow.x > 0.01 { MARGIN + 2.0 } else { 10.0 };
+        let (wide, high) = ((LOOK.0 * s) as i32, (LOOK.1 * s) as i32);
+        let at = |x: f32| self.mon.work.left + (x * s) as i32;
+        let sides = [at(x - gap) - wide, at(x + w + gap)].map(|l| (l.max(self.mon.rect.left), (l + wide).min(self.mon.rect.right)));
+        let top = self.mon.work.top;
+        let Ok(sf) = Surface::fit(&mut self.seen, 2 * wide, high) else { return };
+        let mut parts = vec![];
+        unsafe {
+            let screen = GetDC(None);
+            for (i, (l, r)) in sides.into_iter().enumerate().filter(|(_, (l, r))| r - l > 8) {
+                let to = i as i32 * wide;
+                match BitBlt(sf.dc, to, 0, r - l, high, Some(screen), l, top, SRCCOPY) {
+                    Ok(()) => parts.push((to as usize, (r - l) as usize)),
+                    Err(e) => debug!("look", "the screen could not be read: {e}"),
+                }
+            }
+            ReleaseDC(None, screen);
+        }
+        let stride = sf.w as usize;
+        let px: &[u32] = sf.pixels();
+        let rows = (0..high as usize).step_by(2);
+        let seen = rows.flat_map(|y| parts.iter().flat_map(move |(l, n)| (y * stride + l..y * stride + l + n).step_by(2))).map(|i| px[i]);
+        if let Some(c) = self.isle.behind(seen) {
+            let ch = |v: f32| (v * 255.0).round() as u32;
+            debug!("look", "the colour that suits what is behind the island: {:02x}{:02x}{:02x}", ch(c.0), ch(c.1), ch(c.2));
+        }
+    }
+
     fn paint(&mut self) {
         let s = self.mon.scale;
         let [x, y, w, h] = self.isle.frame();
@@ -526,8 +569,14 @@ impl App {
         // Shadow first, underneath.
         let m = (MARGIN * s).round();
         let glow = self.isle.glow.x;
-        let key = [(w * s) as i32, (h * s) as i32, (glow * 64.0) as i32, (s * 100.0) as i32, self.isle.cfg.color as i32];
         let tint = self.isle.accent();
+        let key = [
+            (w * s) as i32,
+            (h * s) as i32,
+            (glow * 64.0) as i32,
+            (s * 100.0) as i32,
+            (tint.0 * 255.0) as i32 * 0x1_0000 + (tint.1 * 255.0) as i32 * 0x100 + (tint.2 * 255.0) as i32,
+        ];
         let shade_size = SIZE { cx: (w * s + 2.0 * m).ceil() as i32, cy: (h * s + 2.0 * m).ceil() as i32 };
         let shade_at = POINT { x: (x - m).round() as i32, y: (y - m).round() as i32 };
         let mut shade = || -> Result<()> {
@@ -618,6 +667,10 @@ impl App {
             if self.isle.dirty {
                 self.isle.retarget(&mut self.soft.pen);
             }
+            let look = self.isle.can_look() && !self.locked;
+            if look && t - self.looked >= LOOK_EVERY {
+                self.look_behind(t);
+            }
             let dt = (t - self.last).clamp(0.0, 0.05) as f32;
             self.last = t;
             let busy = self.isle.step(dt);
@@ -637,6 +690,9 @@ impl App {
                     wait = wait.min(0.05);
                 } else if self.isle.watching() {
                     wait = wait.min(0.03);
+                }
+                if look {
+                    wait = wait.min(LOOK_EVERY - (t - self.looked));
                 }
                 let ms = (wait.max(0.0) * 1000.0).ceil() as u32;
                 unsafe { MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };

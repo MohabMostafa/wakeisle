@@ -6,10 +6,11 @@ use std::collections::HashMap;
 
 use crate::canvas::{Align, Canvas, Color, Face, Font, BLACK, CAP, WHITE};
 use crate::config::{readable, Config, Motion, SaverKind, AMBER, SAVERS};
-use crate::goo::{Duck, Goo, Shape, LAP};
+use crate::goo::{Duck, Goo, Shape, Walk, LAP};
 use crate::rng::Rng;
 use crate::savers::{Now, Place, Saver, Tick, DRIFT_COLORS, MATRIX_COLORS};
 use crate::spring::Spring;
+use crate::tint::{self, Lab};
 
 /// Ready-made island colours, starting with the usual one. The hue slider reaches the rest.
 const COLORS: [u32; 7] = [AMBER, 0xf5f5f7, 0xff8f8f, 0xff9ddb, 0xc3a6ff, 0x7cc8ff, 0x7be3a0];
@@ -102,6 +103,7 @@ pub enum Flag {
     Dim,
     Hide,
     Way,
+    Behind,
     Boot,
     Verbose,
 }
@@ -120,6 +122,7 @@ pub enum Pick {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Slide {
+    Walk,
     MatrixSpeed,
     Density,
     DriftBright,
@@ -212,18 +215,8 @@ struct Play {
     motion: Motion,
     from: Spot,
     to: Spot,
-    /// How far from the centre it begins.
-    aside: f32,
-}
-
-impl Play {
-    fn long(&self) -> f64 {
-        if self.motion == Motion::Ooze {
-            Goo { from: self.aside, ..Goo::default() }.long()
-        } else {
-            PLAY
-        }
-    }
+    /// How many seconds it takes.
+    long: f64,
 }
 
 fn smooth(x: f32) -> f32 {
@@ -319,6 +312,10 @@ pub struct Island {
     /// It was dragged aside and stays there, and since when the mouse has left the top of the screen.
     parked: bool,
     out_at: f64,
+    /// On its way back from there.
+    walk: Option<Walk>,
+    /// The colour it takes from what is behind it: now, and where it is heading.
+    tint: Option<(Lab, Lab)>,
 
     room: (f32, f32),
     started: f64,
@@ -450,6 +447,8 @@ impl Island {
             trust_until: 0.0,
             parked: false,
             out_at: NEVER,
+            walk: None,
+            tint: None,
             room: (1280.0, 672.0),
             started: 0.0,
             end: None,
@@ -512,7 +511,39 @@ impl Island {
 
     /// The colour the user chose for the island's text, eye and glow.
     pub fn accent(&self) -> Color {
-        Color::hex(self.cfg.color)
+        match self.tint {
+            Some((now, _)) if self.cfg.match_behind => tint::color(now),
+            _ => Color::hex(self.cfg.color),
+        }
+    }
+    /// The colour of the eye. Closed, it is mostly grey, with a hint of what is behind it if it
+    /// matches that.
+    fn eye_color(&self, open: f32) -> Color {
+        let least = if self.cfg.match_behind { 0.5 } else { 0.0 };
+        SLEEPY.mix(self.accent(), least + (1.0 - least) * open.clamp(0.0, 1.0))
+    }
+
+    /// Whether this is a good moment to look at what is behind it: it does not move, and does not
+    /// change its colour in the middle of being used.
+    pub fn can_look(&self) -> bool {
+        let still = !self.w.moving() && !self.cx.moving() && !self.y.moving();
+        self.cfg.match_behind && still && !self.away && !self.loose() && self.press.is_none() && self.moment.is_none() && (!self.hover || self.open)
+    }
+
+    /// Takes in what is behind it, as pixels, and fades to the colour that suits it. Returns that
+    /// colour when it is a new one.
+    pub fn behind(&mut self, pixels: impl Iterator<Item = u32>) -> Option<Color> {
+        let to = tint::suits(pixels)?;
+        let usual = tint::lab(Color::hex(self.cfg.color));
+        let (now, old) = self.tint.unwrap_or((usual, usual));
+        // Small changes, such as a blinking cursor, are not worth a movement.
+        if tint::apart(old, to) < 0.02 {
+            self.tint = Some((now, old));
+            return None;
+        }
+        self.tint = Some((now, to));
+        self.redraw = true;
+        Some(tint::color(to))
     }
 
     /// The idle animation in use, with "match" worked out.
@@ -534,7 +565,8 @@ impl Island {
             self.move_lights(to);
         } else {
             self.scene = None;
-            self.play = Some(Play { began: self.t, motion, from: self.spot, to, aside: 0.0 });
+            self.play = Some(Play { began: self.t, motion, from: self.spot, to, long: if motion == Motion::Ooze { LAP } else { PLAY } });
+            self.walk = None;
         }
         self.dirty = true;
     }
@@ -552,8 +584,13 @@ impl Island {
     /// The goo at the top edge, while it is on its way, and how old it is.
     fn goo(&self) -> Option<(Goo, f64)> {
         let p = self.play.filter(|p| p.motion == Motion::Ooze)?;
-        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip, turn: p.to.turn, from: p.aside };
+        let goo = Goo { room: self.room, pill: (self.w.to, self.h.to), top: (TOP + p.from.down(), TOP + p.to.down()), size: 1.0, back: p.to.flip, turn: p.to.turn };
         Some((goo, self.t - p.began))
+    }
+    /// The way back from where it was dragged, and for how long it has been walking.
+    fn walking(&self) -> Option<(&Walk, f64)> {
+        let (_, age) = self.goo()?;
+        Some((self.walk.as_ref()?, age))
     }
     /// It is goo at the top edge, where clicks pass through it.
     pub fn loose(&self) -> bool {
@@ -573,10 +610,12 @@ impl Island {
         // Beside a mouse that lies still it goes dark, as its light would not move either.
         let lit = if self.shy { 1.0 - smooth((self.t - self.moved_at - 1.2) as f32 / 0.8) } else { 1.0 };
         let sheen = smooth(self.flat.x * 2.5) * lit;
-        Some(match self.goo() {
-            // The outline comes and goes with the goo, as the island has none.
-            Some((g, age)) => (g.shape(age, duck), sheen.max(goo_sheen(age, g.long()) * (1.0 - self.flat.x.clamp(0.0, 1.0)))),
-            None => (Goo::still([self.cx.x - self.w.x / 2.0, self.y.x, self.w.x, self.h.x], duck), sheen),
+        // The outline comes and goes with the goo, as the island has none.
+        let shine = |age: f64, long: f64| sheen.max(goo_sheen(age, long) * (1.0 - self.flat.x.clamp(0.0, 1.0)));
+        Some(match (self.walking(), self.goo()) {
+            (Some((w, age)), _) => (w.shape(age, duck), shine(age, w.long())),
+            (_, Some((g, age))) => (g.shape(age, duck), shine(age, LAP)),
+            _ => (Goo::still([self.cx.x - self.w.x / 2.0, self.y.x, self.w.x, self.h.x], duck), sheen),
         })
     }
 
@@ -643,7 +682,7 @@ impl Island {
         self.dirty = true;
     }
 
-    /// Dragged aside, it waits until the mouse has left the top of the screen. Then it crawls back
+    /// Dragged aside, it waits until the mouse has left the top of the screen. Then it walks back
     /// to the centre along the edge.
     fn mind_parking(&mut self, x: f32, y: f32) {
         let busy = self.open || self.hover || self.press.is_some() || self.moment.is_some() || self.w.moving() || self.cx.moving();
@@ -659,9 +698,14 @@ impl Island {
         self.unpark();
         if !self.calm {
             self.scene = None;
-            self.play = Some(Play { began: self.t, motion: Motion::Ooze, from: self.spot, to: self.spot.next(), aside });
+            let top = TOP + self.spot.down();
+            // From less than half to two and a half times the usual speed, which is in the middle.
+            let pace = (2.6 * (self.cfg.walk_speed - 0.5)).exp2();
+            let walk = Walk::new(self.room, (self.w.to, self.h.to), (top, top), aside, pace, self.rng.next() as u64);
+            self.play = Some(Play { began: self.t, motion: Motion::Ooze, from: self.spot, to: self.spot, long: walk.long() });
+            self.nudge_at = self.t + walk.long() + EVERY;
+            self.walk = Some(walk);
             self.cx.snap(self.room.0 / 2.0);
-            self.nudge_at = self.t + EVERY;
         }
     }
 
@@ -686,7 +730,7 @@ impl Island {
             return;
         }
         if !self.shy && !self.tuck {
-            if self.goo().is_some_and(|(g, age)| !g.arrived(age)) {
+            if self.walking().is_some_and(|(w, age)| !w.arrived(age)) {
                 // Still on its way here.
             } else if home && self.cfg.make_way {
                 self.yield_to((x, y));
@@ -933,6 +977,10 @@ impl Island {
                     Flag::Dim => self.cfg.dim = v,
                     Flag::Hide => self.cfg.hide = v,
                     Flag::Way => self.cfg.make_way = v,
+                    Flag::Behind => {
+                        self.cfg.match_behind = v;
+                        self.tint = None;
+                    }
                     Flag::Verbose => {
                         self.cfg.verbose = v;
                         self.fx.push(Fx::Verbose(v));
@@ -952,6 +1000,7 @@ impl Island {
                 Pick::Palette => self.cfg.palette = i,
                 Pick::Idle => self.cfg.idle = IDLE_CHOICES[i],
                 Pick::Color => {
+                    self.cfg.match_behind = false;
                     self.cfg.color = COLORS[i];
                     self.hue = hue_of(COLORS[i]);
                 }
@@ -992,6 +1041,7 @@ impl Island {
             Flag::Dim => self.cfg.dim,
             Flag::Hide => self.cfg.hide,
             Flag::Way => self.cfg.make_way,
+            Flag::Behind => self.cfg.match_behind,
             Flag::Boot => self.boot,
             Flag::Verbose => self.cfg.verbose,
         }
@@ -1004,6 +1054,7 @@ impl Island {
             Slide::SceneAmount => &mut self.cfg.scenes[scene].amount,
             Slide::SceneBright => &mut self.cfg.scenes[scene].bright,
             Slide::Hue => &mut self.hue,
+            Slide::Walk => &mut self.cfg.walk_speed,
             Slide::MatrixSpeed => &mut self.cfg.matrix_speed,
             Slide::Density => &mut self.cfg.density,
             Slide::DriftBright => &mut self.cfg.drift_bright,
@@ -1015,6 +1066,7 @@ impl Island {
     fn slide(&mut self, s: Slide, v: f32) {
         *self.slider(s) = v.clamp(0.05, 1.0);
         if s == Slide::Hue {
+            self.cfg.match_behind = false;
             self.cfg.color = hue_color(self.hue);
         }
     }
@@ -1244,7 +1296,7 @@ impl Island {
         }
         if let Some(p) = self.play {
             let age = t - p.began;
-            if age >= p.long() {
+            if age >= p.long {
                 if let Some((g, _)) = self.goo() {
                     // The springs carry on where the goo stops.
                     let [w, h, y] = g.landing();
@@ -1252,9 +1304,10 @@ impl Island {
                     self.fades[self.mode() as usize] = Fade { a: 1.0, wait: 0.0 };
                 }
                 self.play = None;
+                self.walk = None;
                 self.scene = None;
                 self.spot = p.to;
-            } else if age > p.long() / 2.0 {
+            } else if age > p.long / 2.0 {
                 self.move_lights(p.to);
             }
             self.dirty = true;
@@ -1356,6 +1409,16 @@ impl Island {
                 busy = true;
             }
         }
+        if let Some((now, to)) = &mut self.tint {
+            if now != to {
+                let k = 1.0 - (-dt * 3.2).exp();
+                (0..3).for_each(|i| now[i] += (to[i] - now[i]) * k);
+                if tint::apart(*now, *to) < 0.003 {
+                    *now = *to;
+                }
+                busy = true;
+            }
+        }
         for e in self.ease.values_mut() {
             if e.0 != e.1 {
                 e.0 += (e.1 - e.0) * (1.0 - (-dt * 18.0).exp());
@@ -1381,7 +1444,7 @@ impl Island {
                 232.0 + rows * ROW + PAD + if self.blank() { 32.0 } else { 0.0 }
             }
             View::Motions => 146.0 + Motion::all().count() as f32 * LINE + PAD,
-            View::Settings => 66.0 + 10.0 * ROW + 14.0 + 36.0 + 34.0 + 10.0,
+            View::Settings => 66.0 + 12.0 * ROW + 14.0 + 36.0 + 34.0 + 10.0,
             View::Fonts(_) => 66.0 + (self.fonts.len() + 1) as f32 * LINE + PAD,
         }
     }
@@ -1545,7 +1608,7 @@ impl Island {
         }
         let open = self.lid.x.clamp(0.0, 1.08);
         if self.es.x > 0.02 {
-            c.eye(self.ex.x, self.ey.x, self.es.x, open, (self.px.x, self.py.x), SLEEPY.mix(accent, open.min(1.0)));
+            c.eye(self.ex.x, self.ey.x, self.es.x, open, (self.px.x, self.py.x), self.eye_color(open));
         }
         if let Some(a) = self.want_focus {
             if let Some(i) = self.widgets.iter().position(|w| w.act == a) {
@@ -1568,13 +1631,16 @@ impl Island {
         let accent = self.accent();
         s.draw(c, accent, sheen);
         let (x, y, zoom, goo) = s.eye;
-        let (mut at, mut open, mut size) = ((x, y), 1.0, zoom);
+        let (mut at, mut open, mut size) = ((x, y), 1.0f32, zoom);
         if self.open {
             // In the preview it is always awake.
         } else {
             open = self.lid.x.clamp(0.0, 1.08) * (1.0 - goo) + goo * if self.on { 0.95 } else { s.dream };
             // It peeks at what it makes way for.
             open = open.max(0.9 * smooth(self.flat.x * 3.0));
+            if !self.on {
+                open = open.max(s.dream);
+            }
         }
         open *= s.lid;
         if let Some([px, py, ..]) = s.pill {
@@ -1592,7 +1658,7 @@ impl Island {
         if size < 0.05 {
             return;
         }
-        c.eye(at.0, at.1, size, open, s.look, SLEEPY.mix(accent, open.min(1.0)));
+        c.eye(at.0, at.1, size, open, s.look, self.eye_color(open));
     }
 
     /// A tiny version of a screensaver, for the island itself.
@@ -2059,7 +2125,7 @@ impl Island {
         let (x, y) = (PANEL / 2.0 - w / 2.0, 100.0 - h / 2.0);
         let gooey = motion == Motion::Ooze && !still && age < LAP;
         if gooey {
-            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false, turn: 0, from: 0.0 };
+            let goo = Goo { room: (INNER, 68.0), pill: (rw, rh), top: (19.0, 19.0), size: 0.62, back: false, turn: 0 };
             c.push(PAD, 66.0, INNER, 68.0, 16.0);
             self.draw_goo(c, &goo.shape(age, Duck::default()), 0.7 * goo_sheen(age, LAP), |_, c| {
                 c.text("1 h", MINI, 40.0, 15.0 + MINI.size * CAP / 2.0, Align::Left, accent, 1.0);
@@ -2109,15 +2175,21 @@ impl Island {
         self.font_button(c, rec, y, false);
         y += ROW;
         self.row(c, y, "Colour", "", false);
-        let sel = COLORS.iter().position(|v| *v == self.cfg.color).unwrap_or(COLORS.len());
+        let sel = COLORS.iter().position(|v| *v == self.cfg.color && !self.cfg.match_behind).unwrap_or(COLORS.len());
         self.dots(c, rec, y, &COLORS, sel, Pick::Color);
         y += ROW;
         self.row(c, y, "Any colour", "", false);
         self.track(c, rec, y, Slide::Hue);
         y += ROW;
+        self.row(c, y, "Match what is behind", "The colour follows the window under it", false);
+        self.switch(c, rec, y, Flag::Behind);
+        y += ROW;
         self.row(c, y, "Idle animation", "", false);
         let label = if self.cfg.motion == Motion::Match { format!("Match: {}", self.cfg.saver.name()) } else { self.cfg.motion.name().into() };
         self.list_button(c, rec, y, &label, Face::Text, Act::Motions);
+        y += ROW;
+        self.row(c, y, "Walking speed", "After you drag it aside", false);
+        self.track(c, rec, y, Slide::Walk);
         for (f, name, note) in [
             (Flag::Dim, "Dim when still", "Protects OLED screens"),
             (Flag::Hide, "Hide when still", "Touch the top edge to bring it back"),
@@ -2485,6 +2557,31 @@ mod tests {
 
     #[test]
     #[ignore = "draws pictures to look at"]
+    fn behind_film() {
+        use crate::paint::Paint;
+        let mut r = Rig::new();
+        r.i.cfg.match_behind = true;
+        r.i.start();
+        r.run(8.0);
+        let pages = [0xffffffu32, 0x1e3a8a, 0x166534, 0xf97316, 0xb91c1c, 0x7c3aed, 0x202124, 0xeab308];
+        for n in 0..pages.len() * 54 {
+            let page = pages[n / 54];
+            if n % 15 == 0 && r.i.can_look() {
+                r.i.behind(std::iter::repeat_n(page, 100));
+            }
+            r.run(1.0 / 30.0);
+            let mut p = Paint::new(960, 240, 4.0);
+            p.rect(0.0, 0.0, 240.0, 60.0, Color::hex(page), 1.0);
+            let f = r.i.frame();
+            p.push_look(f[0] - 520.0, f[1], 1.0, 0.0, 1.0);
+            r.i.draw(&mut p);
+            p.pop();
+            p.save(&format!("film-behind-{n:04}"));
+        }
+    }
+
+    #[test]
+    #[ignore = "draws pictures to look at"]
     fn drag_film() {
         for on in [true, false] {
             let mut r = Rig::new();
@@ -2501,7 +2598,7 @@ mod tests {
                 (2.8, 636.0, 24.0, false),
                 (4.2, 636.0, 24.0, false),
                 (4.8, 660.0, 112.0, false),
-                (11.0, 660.0, 112.0, false),
+                (17.0, 660.0, 112.0, false),
             ];
             shoot(if on { "drag" } else { "drag-asleep" }, r, &path);
         }
@@ -2713,6 +2810,46 @@ mod tests {
     }
 
     #[test]
+    fn it_takes_the_colour_of_what_is_behind_it() {
+        let sea = || std::iter::repeat_n(0x1e3a8a, 400);
+        let mut r = Rig::new();
+        r.i.start();
+        r.run(8.0);
+        assert!(!r.i.can_look(), "it only looks when asked to");
+        r.i.act(Act::Flip(Flag::Behind));
+        r.run(1.0);
+        assert!(r.i.can_look() && r.i.accent() == Color::hex(AMBER));
+        assert!(r.i.behind(sea()).is_some());
+        r.run(0.1);
+        let c = r.i.accent();
+        assert!(c != Color::hex(AMBER) && c.0 > 0.7, "it fades, and does not jump: {c:?}");
+        r.run(4.0);
+        let c = r.i.accent();
+        assert!(c.2 > c.0 + 0.2, "{c:?} is not blue");
+        // The same again is no reason to move.
+        assert!(r.i.behind(sea()).is_none());
+        assert!(!r.i.step(0.016) && !r.i.live());
+        // Not while it is used, moves, or is hidden.
+        r.hover();
+        assert!(!r.i.can_look());
+        r.i.pointer_leave();
+        r.run(8.0);
+        assert!(r.i.can_look());
+        r.i.set_away(true);
+        assert!(!r.i.can_look());
+        r.i.set_away(false);
+        r.run(2.0);
+        // Choosing a colour ends it.
+        r.i.set_room(1280.0, 1000.0);
+        r.i.open_panel(false);
+        r.run(0.5);
+        r.click(Act::Settings);
+        assert!(r.i.can_look(), "the settings should show the effect");
+        r.click(Act::Choose(Pick::Color, 5));
+        assert!(!r.i.cfg.match_behind && r.i.accent() == Color::hex(COLORS[5]));
+    }
+
+    #[test]
     fn battery_option_needs_a_battery() {
         for has in [true, false] {
             let mut r = Rig::new();
@@ -2793,7 +2930,7 @@ mod tests {
     }
 
     #[test]
-    fn dragged_aside_it_waits_and_crawls_back() {
+    fn dragged_aside_it_waits_and_walks_back() {
         for (to, way, on) in [(300.0, false, false), (1000.0, true, true), (30.0, true, false), (480.0, false, true)] {
             let mut r = Rig::new();
             r.i.cfg.make_way = way;
@@ -2830,6 +2967,39 @@ mod tests {
             assert_eq!((r.i.a.x, r.i.on), (0.45, on));
             assert!(!r.i.step(0.016) && !r.i.live(), "it must come to rest");
         }
+    }
+
+    #[test]
+    fn it_walks_as_fast_as_it_is_told() {
+        let long = |speed: Option<f32>| {
+            let mut r = Rig::new();
+            r.i.set_room(1280.0, 1000.0);
+            if let Some(s) = speed {
+                r.i.cfg.walk_speed = s;
+            } else {
+                // The middle of the slider.
+                r.i.cfg.walk_speed = 0.05;
+                r.i.open_panel(false);
+                r.run(0.5);
+                r.click(Act::Settings);
+                r.click(Act::Slide(Slide::Walk));
+                assert!((r.i.cfg.walk_speed - 0.525).abs() < 0.03, "{}", r.i.cfg.walk_speed);
+                return 0.0;
+            }
+            r.run(6.0);
+            drag(&mut r, 300.0);
+            while r.i.walking().is_none() {
+                assert!(r.i.t < 60.0, "it does not set off");
+                mouse(&mut r, 640.0, 400.0, 0.1);
+            }
+            let long = r.i.walking().unwrap().0.long();
+            mouse(&mut r, 640.0, 400.0, long + 1.0);
+            assert!(!r.i.loose() && r.i.walk.is_none() && r.i.cx.x == 640.0);
+            long
+        };
+        long(None);
+        let (slow, usual, fast) = (long(Some(0.05)), long(Some(0.5)), long(Some(1.0)));
+        assert!(slow > usual * 1.8 && usual > fast * 1.8, "{slow:.1}s, {usual:.1}s, {fast:.1}s");
     }
 
     #[test]

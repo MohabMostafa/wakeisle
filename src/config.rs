@@ -139,6 +139,10 @@ pub struct Config {
     /// Font of the island, and the colour of its text and glow.
     pub font: String,
     pub color: u32,
+    /// Take the colour from what is behind the island instead.
+    pub match_behind: bool,
+    /// How fast it walks back to the centre.
+    pub walk_speed: f32,
     pub motion: Motion,
     pub text: [TextOpts; SAVERS],
     pub scenes: [SceneOpts; SAVERS - SCENE],
@@ -169,6 +173,8 @@ impl Default for Config {
             monitor: String::new(),
             font: String::new(),
             color: AMBER,
+            match_behind: false,
+            walk_speed: 0.5,
             motion: Motion::Ooze,
             text: std::array::from_fn(|i| text(if i == 0 { "Back in five minutes" } else { "" })),
             scenes: [SceneOpts { speed: 0.5, amount: 0.5, bright: 0.75 }; SAVERS - SCENE],
@@ -228,6 +234,8 @@ impl Config {
         put("monitor", self.monitor.clone());
         put("island.font", self.font.clone());
         put("island.color", format!("{:06x}", self.color));
+        put("island.match_behind", self.match_behind.to_string());
+        put("island.walk_speed", format!("{:.2}", self.walk_speed));
         put("island.animation", self.motion.key().into());
         for k in SaverKind::ALL {
             let (t, p) = (&self.text[k as usize], k.key());
@@ -302,6 +310,8 @@ impl Config {
             "across" => {}
             "island.font" => self.font = clean_font(v),
             "island.color" => self.color = readable(u32::from_str_radix(v, 16).ok().filter(|c| *c <= 0xff_ffff)?),
+            "island.match_behind" => self.match_behind = v.parse().ok()?,
+            "island.walk_speed" => self.walk_speed = part(v, 0.05)?,
             "island.animation" => {
                 self.motion = match v {
                     "match" | "glide" => Motion::Ooze,
@@ -352,7 +362,7 @@ mod tests {
     use super::*;
     #[test]
     fn survives_a_round_trip() {
-        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, make_way: true, ..Default::default() };
+        let mut c = Config { duration: -1, custom: 90, saver: SaverKind::Aurora, idle: 0, hide: true, make_way: true, match_behind: true, walk_speed: 0.8, ..Default::default() };
         c.text[1].message = "a = b # not a comment, سأعود".into();
         c.text[2].h24 = false;
         c.glyphs = 2;

@@ -4,6 +4,19 @@ Every release of Wakeisle is listed here. The format follows [Keep a Changelog](
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-28
+
+Versions 0.6.0 and 0.7.0 were never published, so if you come from 0.5.0, their changes below are new to you too: you can drag the island aside, and it can make way for the mouse.
+
+### Added
+
+- **Walking speed** in the settings: how fast the island walks back to the centre after you dragged it aside.
+- **Match what is behind** in the settings: the eye, the text and the glow of the island take their colour from the window under it. The colour always stays light enough to read on black, plain windows give a soft white or grey, and it fades slowly from one to the next. Choosing a colour turns it off.
+
+### Changed
+
+- Dragged aside, the island no longer crawls back to the centre. It walks home like living goo, slowly and never the same way twice. It feels around for a hold, and the strands that stick to the top edge pull its weight along, stretch, get thin and tear. Then it drops into its place. With keep awake off, it does so in its sleep.
+
 ## [0.7.0] - 2026-12-27
 
 ### Added

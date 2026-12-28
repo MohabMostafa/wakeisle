@@ -13,6 +13,7 @@ mod pulse;
 mod rng;
 mod savers;
 mod spring;
+mod tint;
 #[cfg(windows)]
 mod win;
 

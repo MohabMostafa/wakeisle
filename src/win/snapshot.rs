@@ -111,7 +111,7 @@ pub fn run(dir: &str) -> Result<()> {
     let make = |cfg: Config| {
         let mut i = Island::new(cfg, false, false, 7);
         i.now = moment();
-        i.set_room(1280.0, 690.0);
+        i.set_room(1280.0, 800.0);
         i
     };
 

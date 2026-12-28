@@ -29,8 +29,8 @@ public static class Win {
 }
 '@
 $script:failed = 0
-function Check($name, [scriptblock]$test) {
-  foreach ($i in 1..50) { if (& $test) { Write-Host "PASS $name"; return }; Start-Sleep -Milliseconds 200 }
+function Check($name, [scriptblock]$test, $seconds = 10) {
+  foreach ($i in 1..(5 * $seconds)) { if (& $test) { Write-Host "PASS $name"; return }; Start-Sleep -Milliseconds 200 }
   Write-Host "FAIL $name"; $script:failed++
 }
 # For what has to be true already.
@@ -160,7 +160,7 @@ if ($env:GITHUB_ACTIONS) {
   Send '--quit'
   Check 'the island quits after that' { $p.HasExited }
 
-  # Dragged aside, it stays there while the mouse is near the top, and then crawls back.
+  # Dragged aside, it stays there while the mouse is near the top, and then walks back.
   Set-Content $settings "screensaver = matrix" -Encoding UTF8
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
   Start-Sleep 6
@@ -177,9 +177,27 @@ if ($env:GITHUB_ACTIONS) {
   Check-Now 'the island stays where it was dropped' { [Math]::Abs((Middle) - $middle + 250) -le 40 -and -not [Win]::Touches('WakeisleIsland', $middle, 25) }
   [void][Win]::SetCursorPos($middle, 500)
   Check 'it climbs to the top edge' { [Win]::Rect('WakeisleIsland').T -eq 0 }
-  Check 'it is back in the centre afterwards' { $r = [Win]::Rect('WakeisleIsland'); $r.T -ge 10 -and $r.R - $r.L -lt 100 -and [Math]::Abs((Middle) - $middle) -le 1 }
+  Check 'it is back in the centre afterwards' { $r = [Win]::Rect('WakeisleIsland'); $r.T -ge 10 -and $r.R - $r.L -lt 100 -and [Math]::Abs((Middle) - $middle) -le 1 } 30
   Send '--quit'
   Check 'the dragged island quits' { $p.HasExited }
+
+  # Its colour follows what is behind it: a dark blue window, then a white one.
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $form = New-Object System.Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'Manual'; ShowInTaskbar = $false; TopMost = $true }
+  $form.Bounds = New-Object System.Drawing.Rectangle 0, 0, ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), 300
+  function Suits {
+    $l = Get-Content "$env:LOCALAPPDATA\Wakeisle\logs\wakeisle.log" -Encoding UTF8 | Select-String 'suits what is behind the island: ([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})' | Select-Object -Last 1
+    if ($l) { $l.Matches[0].Groups[1..3].Value | ForEach-Object { [Convert]::ToInt32($_, 16) } } else { 0, 0, 0 }
+  }
+  Set-Content $settings "screensaver = matrix`nisland.match_behind = true`nisland.animation = none" -Encoding UTF8
+  $form.BackColor = [System.Drawing.Color]::FromArgb(30, 58, 138); $form.Show(); $form.Refresh()
+  $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
+  Check 'the colour follows a blue window' { [System.Windows.Forms.Application]::DoEvents(); $r, $g, $b = Suits; $b -ge 230 -and $b - $r -ge 50 }
+  $form.BackColor = [System.Drawing.Color]::White; $form.Refresh()
+  Check 'the colour follows a white window' { [System.Windows.Forms.Application]::DoEvents(); $r, $g, $b = Suits; $r -ge 215 -and [Math]::Abs($r - $b) -le 14 }
+  $form.Close()
+  Send '--quit'
+  Check 'the coloured island quits' { $p.HasExited }
 }
 
 Write-Host '--- log'
