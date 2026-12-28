@@ -184,13 +184,19 @@ if ($env:GITHUB_ACTIONS) {
   # Its colour follows what is behind it: a dark blue window, then a white one.
   Add-Type -AssemblyName System.Windows.Forms, System.Drawing
   $form = New-Object System.Windows.Forms.Form -Property @{ FormBorderStyle = 'None'; StartPosition = 'Manual'; ShowInTaskbar = $false; TopMost = $true }
-  $form.Bounds = New-Object System.Drawing.Rectangle 0, 0, ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), 300
   function Suits {
     $l = Get-Content "$env:LOCALAPPDATA\Wakeisle\logs\wakeisle.log" -Encoding UTF8 | Select-String 'suits what is behind the island: ([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})' | Select-Object -Last 1
     if ($l) { $l.Matches[0].Groups[1..3].Value | ForEach-Object { [Convert]::ToInt32($_, 16) } } else { 0, 0, 0 }
   }
   Set-Content $settings "screensaver = matrix`nisland.match_behind = true`nisland.animation = none" -Encoding UTF8
-  $form.BackColor = [System.Drawing.Color]::FromArgb(30, 58, 138); $form.Show(); $form.Refresh()
+  $form.BackColor = [System.Drawing.Color]::FromArgb(30, 58, 138); 
+  # Nothing else may show there, such as the console of the build machine.
+  (New-Object -ComObject Shell.Application).MinimizeAll()
+  Start-Sleep 1
+  $form.Show()
+  $form.Bounds = New-Object System.Drawing.Rectangle 0, 0, ([System.Windows.Forms.Screen]::PrimaryScreen.Bounds.Width), 400
+  $form.BringToFront(); $form.Refresh()
+  Write-Host "The coloured window is at $($form.Bounds)"
   $p = Start-Process $Exe -ArgumentList '--debug', '--start' -PassThru
   Check 'the colour follows a blue window' { [System.Windows.Forms.Application]::DoEvents(); $r, $g, $b = Suits; $b -ge 230 -and $b - $r -ge 50 }
   $form.BackColor = [System.Drawing.Color]::White; $form.Refresh()
